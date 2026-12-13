@@ -16,6 +16,7 @@ use crate::geometry::{Monitor, WinRect, WindowInfo};
 use crate::sys::{Backend, ScreenBounds, WindowId};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use objc2::rc::autoreleasepool;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSEvent;
 use overlay::Overlay;
@@ -56,7 +57,8 @@ impl MacBackend {
     fn layout(&self) -> Layout {
         let mut cache = self.layout.borrow_mut();
         if cache.0.elapsed() >= LAYOUT_CACHE {
-            *cache = (Instant::now(), Layout::read(self.mtm));
+            let layout = autoreleasepool(|_| Layout::read(self.mtm));
+            *cache = (Instant::now(), layout);
         }
         cache.1.clone()
     }
@@ -105,14 +107,17 @@ impl Backend for MacBackend {
     }
 
     fn present(&mut self) {
-        self.overlay.present();
+        autoreleasepool(|_| self.overlay.present());
     }
 
     fn pump_events(&mut self) -> bool {
-        self.overlay.pump_events();
-        if let Some(tray) = &mut self.tray {
-            tray.poll();
-        }
+        // The render loop replaces `NSApplication::run`, so it has to drain autoreleased objects itself.
+        autoreleasepool(|_| {
+            self.overlay.pump_events();
+            if let Some(tray) = &mut self.tray {
+                tray.poll();
+            }
+        });
         if let Some((_, hotkey)) = &self.hotkey {
             while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
                 if event.id == hotkey.id() && event.state == HotKeyState::Pressed {

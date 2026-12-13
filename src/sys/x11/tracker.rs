@@ -22,6 +22,8 @@ const DRAG_IDLE: Duration = Duration::from_millis(150);
 const FULLSCREEN_CACHE: Duration = Duration::from_millis(200);
 const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
 const BUTTON1_MASK: u16 = 0x0100;
+/// Upper bound on reparenting levels between a client and its root-level frame.
+const MAX_FRAME_DEPTH: usize = 8;
 
 /// How far the visible window outline extends beyond the client area (negative for client-side shadows).
 #[derive(Clone, Copy, Default)]
@@ -283,14 +285,25 @@ impl Tracker {
             .collect();
         let mut frames = HashMap::new();
         for (client, cookie) in trees {
-            let parent = cookie
+            let mut parent = cookie
                 .and_then(|cookie| cookie.reply().ok())
-                .map_or(client, |reply| reply.parent);
-            let frame = if parent == self.c.root || parent == 0 {
-                client
-            } else {
-                parent
-            };
+                .map_or(0, |reply| reply.parent);
+            // Root `SubstructureNotify` events name the direct child of the root, so walk up past intermediate
+            // wrappers (KWin: root -> frame -> wrapper -> client).
+            let mut frame = client;
+            for _ in 0..MAX_FRAME_DEPTH {
+                if parent == self.c.root || parent == 0 {
+                    break;
+                }
+                frame = parent;
+                parent = self
+                    .c
+                    .conn
+                    .query_tree(frame)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                    .map_or(0, |reply| reply.parent);
+            }
             frames.insert(frame, client);
         }
 

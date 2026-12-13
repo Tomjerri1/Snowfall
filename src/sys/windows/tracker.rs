@@ -592,14 +592,8 @@ pub fn dump_all(own: HWND) -> String {
             if !win_segs.is_empty() {
                 let seg_strs: Vec<String> = win_segs
                     .iter()
-                    .map(|s| {
-                        format!(
-                            "{:.1}..{:.1} @ {:.1}",
-                            s.x1 + origin_x as f32,
-                            s.x2 + origin_x as f32,
-                            s.y + origin_y as f32
-                        )
-                    })
+                    // Segments are in screen coordinates, like the window rects printed above.
+                    .map(|s| format!("{:.1}..{:.1} @ {:.1}", s.x1, s.x2, s.y))
                     .collect();
                 output.push_str(&format!("  segments: [{}]\n", seg_strs.join(", ")));
             } else {

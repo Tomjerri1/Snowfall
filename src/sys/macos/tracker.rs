@@ -9,14 +9,15 @@ use crate::geometry::{build_segments, Accumulate, Monitor, WinRect, WindowInfo};
 use crate::sys::WindowId;
 use objc2_app_kit::NSEvent;
 use objc2_core_foundation::{
-    CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect,
+    CFArray, CFDictionary, CFIndex, CFNumber, CFRetained, CFString, CFType, CGRect,
 };
 use objc2_core_graphics::{
-    kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowName,
-    kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, CGRectMakeWithDictionaryRepresentation,
+    kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber,
+    kCGWindowOwnerName, kCGWindowOwnerPID, CGRectMakeWithDictionaryRepresentation,
     CGWindowListCopyWindowInfo, CGWindowListCreateDescriptionFromArray, CGWindowListOption,
 };
 use std::cell::RefCell;
+use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 const MIN_WIDTH: i32 = 120;
@@ -37,7 +38,6 @@ struct Raw {
     alpha: f64,
     pid: i32,
     owner: String,
-    name: String,
 }
 
 #[derive(Default)]
@@ -69,7 +69,7 @@ fn number_of(dict: &Dict, key: &CFString) -> Option<CFRetained<CFNumber>> {
 
 fn parse(dict: &Dict) -> Option<Raw> {
     // SAFETY: reading CoreGraphics constants.
-    let (number, layer, alpha, pid, bounds, owner, name) = unsafe {
+    let (number, layer, alpha, pid, bounds, owner) = unsafe {
         (
             kCGWindowNumber,
             kCGWindowLayer,
@@ -77,7 +77,6 @@ fn parse(dict: &Dict) -> Option<Raw> {
             kCGWindowOwnerPID,
             kCGWindowBounds,
             kCGWindowOwnerName,
-            kCGWindowName,
         )
     };
     let id = number_of(dict, number)?.as_i64()? as u32;
@@ -102,7 +101,6 @@ fn parse(dict: &Dict) -> Option<Raw> {
             .unwrap_or(1.0),
         pid: number_of(dict, pid).and_then(|n| n.as_i32()).unwrap_or(0),
         owner: string_of(dict, owner),
-        name: string_of(dict, name),
     })
 }
 
@@ -127,14 +125,26 @@ fn query_ids(ids: &[WindowId]) -> Vec<Raw> {
     if ids.is_empty() {
         return Vec::new();
     }
-    let numbers: Vec<CFRetained<CFNumber>> =
-        ids.iter().map(|&id| CFNumber::new_i64(id as i64)).collect();
-    let array = CFArray::from_retained_objects(&numbers);
-    // SAFETY: an array of window id numbers, as the function requires.
-    let described = unsafe {
-        CGWindowListCreateDescriptionFromArray(Some(&*CFRetained::cast_unchecked::<CFArray>(array)))
+    // The function expects raw `CGWindowID` values stored in the array itself, not `CFNumber`s.
+    let mut values: Vec<*const c_void> = ids
+        .iter()
+        .map(|&id| std::ptr::without_provenance(id as u32 as usize))
+        .collect();
+    // SAFETY: `values` is valid for `values.len()` elements; null callbacks make the array store the integers as-is
+    // without retaining or releasing them.
+    let array = unsafe {
+        CFArray::new(
+            None,
+            values.as_mut_ptr(),
+            values.len() as CFIndex,
+            std::ptr::null(),
+        )
     };
-    raws(described)
+    let Some(array) = array else {
+        return Vec::new();
+    };
+    // SAFETY: an array of raw window ids, as the function requires.
+    raws(unsafe { CGWindowListCreateDescriptionFromArray(Some(&array)) })
 }
 
 impl Raw {
@@ -326,10 +336,9 @@ impl Tracker {
                 Some(reason) => format!("REJECTED({reason})"),
             };
             out.push_str(&format!(
-                "{z}: id={}, owner=\"{}\", title=\"{}\", layer={}, rect=({},{} - {},{}), {status}\n",
+                "{z}: id={}, owner=\"{}\", layer={}, rect=({},{} - {},{}), {status}\n",
                 raw.id,
                 raw.owner,
-                raw.name.chars().take(60).collect::<String>(),
                 raw.layer,
                 raw.rect.left,
                 raw.rect.top,
