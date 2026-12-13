@@ -11,6 +11,11 @@ pub fn is_floor_like(owner: Option<isize>) -> bool {
     owner.is_none() || owner.is_some_and(|id| id < 0)
 }
 
+/// True for the ground (bottom edge) pile of any monitor: `GROUND_ID` or an odd id from `ground_owner`.
+pub fn is_ground(owner: Option<isize>) -> bool {
+    owner.is_some_and(|id| id < 0 && id % 2 != 0)
+}
+
 /// Owner id of the dock (taskbar-level floor) pile of monitor `i`. Monitor 0 keeps the legacy `None`.
 pub fn dock_owner(i: usize) -> Option<isize> {
     if i == 0 {
@@ -522,7 +527,8 @@ impl Snow {
 
         for (owner, pile) in self.piles.iter_mut() {
             let len = pile.heights.len();
-            if len == 0 {
+            // The ground starts bare and only fills with snow that actually falls on it.
+            if len == 0 || is_ground(*owner) {
                 continue;
             }
             let (min_h, max_h) = if is_floor_like(*owner) {
@@ -2101,6 +2107,15 @@ mod tests {
         assert!(!is_floor_like(Some(42)));
         assert!(is_floor_like(Some(-4)));
         assert!(is_floor_like(dock_owner(2)));
+    }
+
+    #[test]
+    fn test_is_ground() {
+        for i in 0..4 {
+            assert!(is_ground(ground_owner(i)));
+            assert!(!is_ground(dock_owner(i)));
+        }
+        assert!(!is_ground(Some(42)));
     }
 
     #[test]
