@@ -52,7 +52,7 @@ To add a platform, implement `Backend` in a new `src/sys/<name>/` and export it 
 
 4. Settings Persistence:
    - `src/config.rs` stores the settings as simple `key=value` lines in `settings.txt` in the per-user config directory (`%APPDATA%\Snowfall`, `~/Library/Application Support/Snowfall` or `$XDG_CONFIG_HOME/snowfall`).
-   - The file is loaded at startup, written about once per second after a change and once more on exit. Invalid values are ignored or clamped; Pause is intentionally not saved.
+   - The file is loaded at startup, written about once per second after a change and once more on exit. Invalid values are ignored or clamped; Pause and Stop snowfall are intentionally not saved.
 
 5. Tray & Settings UI:
    - Windows: a hidden message window owns the notification-area icon and a GDI settings window.

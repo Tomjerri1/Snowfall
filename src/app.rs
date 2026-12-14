@@ -11,6 +11,8 @@ pub const FPS_CHOICES: [usize; 4] = [20, 30, 60, FPS_AUTO];
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct AppState {
     pub paused: AtomicBool,
+    /// No new snow falls; the snow that has landed stays.
+    pub snowfall_stopped: AtomicBool,
     pub target_flakes: AtomicUsize,
     /// Frames per second, or `FPS_AUTO` to follow the display refresh rate.
     pub target_fps: AtomicUsize,
@@ -31,6 +33,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             paused: AtomicBool::new(false),
+            snowfall_stopped: AtomicBool::new(false),
             target_flakes: AtomicUsize::new(400),
             target_fps: AtomicUsize::new(FPS_AUTO),
             clear_requested: AtomicBool::new(false),
