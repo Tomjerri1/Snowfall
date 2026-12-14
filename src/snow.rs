@@ -38,13 +38,15 @@ pub fn ground_owner(i: usize) -> Option<isize> {
 const MAX_SLOPE: f32 = 2.2;
 const ACCUMULATION: f32 = 1.8;
 /// Widest rounded end (px) a window's snow layer gets inside its edges.
-const EDGE_ROUND_MAX: f32 = 20.0;
+const EDGE_ROUND_MAX: f32 = 60.0;
 /// Width of the rounded end, as a share of the layer's thickness; the cornice over the corner continues it.
-const EDGE_ROUND_SHARE: f32 = 0.35;
+const EDGE_ROUND_SHARE: f32 = 1.0;
 /// Columns from each end of a window's pile where the snow is cohesive (see `relax_range_around`).
 const EDGE_COHESION_COLS: usize = 32;
 /// How many times steeper snow holds near a window's edges than elsewhere.
-const EDGE_COHESION: f32 = 4.0;
+const EDGE_COHESION: f32 = 10.0;
+/// Snow (height units) in one clump rolling off a window's edge.
+const SNOW_PER_CLUMP: f32 = 0.6;
 const PLOW_FRAC: f32 = 0.15;
 /// Cursor speed (px/s) from which plowed snow starts to fly off as flakes instead of being pushed along.
 const FLING_MIN_SPEED: f32 = 600.0;
@@ -362,6 +364,8 @@ pub struct Pile {
     pub launch: f32,
     /// Upward speed of the window under the pile in the previous step (px/s).
     pub surface_up: f32,
+    /// Snow trimmed off the left and right rounded ends that has not rolled off as a clump yet.
+    pub spill: [f32; 2],
 }
 
 impl Pile {
@@ -994,14 +998,15 @@ impl Snow {
     /// Snow sliding off a window's edge: a few clumps roll off the cornice at the corner and down along the
     /// window's side. `y` is the window's top edge.
     pub fn spawn_curtain(&mut self, edge_x: f32, y: f32, outward: f32, amount: f32) {
-        // Deep snow spills off a window's edges all the time; it may use only half of the extra-flake budget,
-        // so there are always flakes left for snow the cursor throws and for snow falling off a closed window.
+        // Deep snow spills off a window's edges all the time; it may use only a quarter of the extra-flake
+        // budget, so there are always flakes left for snow the cursor throws and for snow falling off a closed
+        // window.
         let extra_count = self.flakes.iter().filter(|f| f.extra).count();
-        if extra_count >= MAX_EXTRA_FLAKES / 2 {
+        if extra_count >= MAX_EXTRA_FLAKES / 4 {
             return;
         }
         let mut rng = rand::thread_rng();
-        let count = ((amount / 1.6).round() as usize).min(6);
+        let count = ((amount / SNOW_PER_CLUMP).round() as usize).min(6);
         for _ in 0..count {
             let r = rng.gen_range(1.2..2.6);
             let bucket_idx = Self::get_bucket_idx(r);
@@ -1015,7 +1020,7 @@ impl Snow {
             // From the cornice at the window's corner, rolling off outward and down along its side.
             let x = edge_x + outward * rng.gen_range(1.0..4.0);
             let curtain_y = y + rng.gen_range(-2.0..4.0);
-            let bvx = outward * rng.gen_range(15.0..55.0);
+            let bvx = outward * rng.gen_range(40.0..90.0);
             let bvy = rng.gen_range(0.0..40.0);
 
             self.flakes.push(Flake {
@@ -1797,6 +1802,7 @@ impl Snow {
                         cached_shader: None,
                         launch: 0.0,
                         surface_up: 0.0,
+                        spill: [0.0; 2],
                     },
                 );
             }
@@ -2237,20 +2243,21 @@ impl Snow {
                     pile_modified = true;
                     min_c = min_c.min(i);
                     max_c = max_c.max(i);
-                    // Snow pushed past the rounded edge slides off it.
-                    if rounded < h_cap && spill_flakes_count < 24 {
-                        spill_flakes_count += 1;
-                        let nearest_is_left = left_dist < right_dist;
-                        let edge_x = if nearest_is_left {
-                            full_left
-                        } else {
-                            full_right
-                        };
-                        let outward = if nearest_is_left { -1.0 } else { 1.0 };
-                        self.scratch_curtain_actions
-                            .push((edge_x, pile.y, outward, h - cap));
+                    // Snow pushed past the rounded edge slides off it, collected until there is a clump's worth.
+                    if rounded < h_cap {
+                        pile.spill[usize::from(left_dist >= right_dist)] += h - cap;
                     }
                 }
+            }
+            for (side, edge_x, outward) in [(0, full_left, -1.0), (1, full_right, 1.0)] {
+                while pile.spill[side] >= SNOW_PER_CLUMP && spill_flakes_count < 24 {
+                    pile.spill[side] -= SNOW_PER_CLUMP;
+                    spill_flakes_count += 1;
+                    self.scratch_curtain_actions
+                        .push((edge_x, pile.y, outward, SNOW_PER_CLUMP));
+                }
+                // A backlog past what can roll off soon is let go, so it does not pour off long after.
+                pile.spill[side] = pile.spill[side].min(SNOW_PER_CLUMP * 8.0);
             }
 
             // The trimmed columns can sit at both edges, so this relax may span the whole pile: keep it off the
@@ -3311,7 +3318,7 @@ mod tests {
         }
         let in_air = s.flakes.iter().filter(|f| f.extra).count();
         assert!(
-            in_air <= MAX_EXTRA_FLAKES / 2 + 10,
+            in_air <= MAX_EXTRA_FLAKES / 4 + 10,
             "{in_air} spilled flakes in the air"
         );
         let before = s.flakes.len();
@@ -3440,7 +3447,7 @@ mod tests {
         for f in &clumps {
             let outward = if f.x > 600.0 { 1.0 } else { -1.0 };
             // Off the corner, outward and down along the side.
-            assert!(f.bvx * outward >= 15.0 && f.bvy >= 0.0 && f.ballistic > 0.0);
+            assert!(f.bvx * outward >= 40.0 && f.bvy >= 0.0 && f.ballistic > 0.0);
             assert!((f.x - if outward > 0.0 { 1000.0 } else { 200.0 }) * outward >= 1.0);
         }
     }
@@ -3451,7 +3458,7 @@ mod tests {
         let segs = [seg(Some(7), 200.0, 1000.0, 500.0)];
         s.update(0.0, &segs);
         for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
-            *h = 8.0;
+            *h = 16.0;
         }
         s.piles.get_mut(&Some(7)).unwrap().dirty = true;
         s.update(0.0, &segs);
@@ -3461,8 +3468,8 @@ mod tests {
             .unwrap()
             .bounds();
         // Just past both corners and down the sides, below the window's top edge.
-        assert!(body.left() < 199.0 && body.right() > 1001.0, "{body:?}");
-        assert!(body.bottom() > 502.0, "{body:?}");
+        assert!(body.left() < 199.5 && body.right() > 1000.5, "{body:?}");
+        assert!(body.bottom() > 503.0, "{body:?}");
 
         // The ground has no corners to wrap.
         let mut g = Snow::new(1200.0, 900.0, 0);
@@ -3485,5 +3492,37 @@ mod tests {
             .unwrap()
             .bounds();
         assert!(gb.bottom() <= 900.0 && gb.left() >= 0.0, "{gb:?}");
+    }
+
+    #[test]
+    fn snow_keeps_rolling_off_the_corners_while_it_snows() {
+        let mut s = Snow::new(1200.0, 900.0, 2500);
+        s.strength = 2.0;
+        let segs = [seg(Some(7), 200.0, 1000.0, 500.0)];
+        s.update(0.0, &segs);
+        // Clumps beside either side of the window, below its top edge, counted frame by frame.
+        let beside = |s: &Snow| {
+            s.flakes
+                .iter()
+                .filter(|f| {
+                    f.extra
+                        && (f.x < 200.0 || f.x > 1000.0)
+                        && (f.x - 200.0).abs().min((f.x - 1000.0).abs()) < 40.0
+                        && (500.0..560.0).contains(&f.y)
+                })
+                .count()
+        };
+        let mut total = 0;
+        for f in 0..1500 {
+            s.update(1.0 / 60.0, &segs);
+            if f >= 600 {
+                total += beside(&s);
+            }
+        }
+        let average = total as f32 / 900.0;
+        assert!(
+            average >= 3.0,
+            "only {average} clumps rolling off at a time"
+        );
     }
 }
