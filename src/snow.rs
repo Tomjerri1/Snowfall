@@ -1916,6 +1916,7 @@ impl Snow {
 
             let mut landed = false;
             let mut land_seg_owner = None;
+            let mut side_hit = None;
 
             if flake.fade_target > 0.0 && !hold {
                 for seg in segments {
@@ -1955,6 +1956,16 @@ impl Snow {
                                 if flake.y >= surface_y && (in_band || swept) {
                                     landed = true;
                                     land_seg_owner = seg.owner;
+                                    // Blown in from beside a window's end, below the snow's surface there, it hit
+                                    // the side of the drift rather than landing on top of it.
+                                    let end_x = pile.x_start + pile.heights.len() as f32 * 2.0;
+                                    if !pile.bed.is_empty() && prev_y > surface_y {
+                                        if prev_x < pile.x_start {
+                                            side_hit = Some(0);
+                                        } else if prev_x > end_x {
+                                            side_hit = Some(1);
+                                        }
+                                    }
                                     break;
                                 }
                             }
@@ -1965,7 +1976,16 @@ impl Snow {
 
             if landed {
                 if let Some(pile) = self.piles.get_mut(&land_seg_owner) {
-                    let col_idx = ((flake.x - pile.x_start) / 2.0).floor() as i32;
+                    // Snow that hit the side of a drift does not pile up on its end into a wall: it joins what
+                    // slides off that end.
+                    if let Some(side) = side_hit {
+                        pile.spill[side] += (0.5 + 0.35 * flake.r) * ACCUMULATION;
+                    }
+                    let col_idx = if side_hit.is_some() {
+                        -1
+                    } else {
+                        ((flake.x - pile.x_start) / 2.0).floor() as i32
+                    };
                     // On a window the cursor is a solid: snow settles under it only up to the bottom of
                     // its disc, and a flake that lands on it is gone.
                     let disc = match self.cursor {
@@ -3461,5 +3481,33 @@ mod tests {
             .piles
             .values()
             .all(|p| p.bed.is_empty() || p.bed.len() == n));
+    }
+
+    #[test]
+    fn wind_does_not_build_a_wall_at_a_window_end() {
+        let mut s = Snow::new(1920.0, 1080.0, 2000);
+        s.height_limit = false;
+        s.strength = 2.0;
+        let segs = [seg(Some(7), 300.0, 1500.0, 500.0)];
+        s.update(0.0, &segs);
+        let mut checked = 0;
+        for _ in 0..1800 {
+            s.update(1.0 / 60.0, &segs);
+            let wind = (s.wind_time * 0.6).sin() * 20.0 + (s.wind_time * 0.25).sin() * 35.0;
+            // While the wind blows hard to either side, snow blown against a drift's end must not stack up there.
+            if wind.abs() > 30.0 {
+                checked += 1;
+                let hs = &s.piles[&Some(7)].heights;
+                let n = hs.len();
+                for end in [0, n - 1] {
+                    assert!(
+                        hs[end] < MAX_SLOPE + 2.5,
+                        "a {} px wall at column {end} (wind {wind})",
+                        hs[end]
+                    );
+                }
+            }
+        }
+        assert!(checked > 100);
     }
 }
