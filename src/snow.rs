@@ -2206,8 +2206,12 @@ impl Snow {
                 }
             }
             for (side, end) in [(0, 0), (1, num_cols - 1)] {
-                let held = disc.as_ref().is_some_and(|d| d.limit(end).is_some());
                 let h = pile.heights[end];
+                // Only a cursor down at the snow holds the end up; one anywhere above it does not.
+                let held = disc
+                    .as_ref()
+                    .and_then(|d| d.limit(end))
+                    .is_some_and(|limit| limit < h + 1.0);
                 if !held && h > MAX_SLOPE + 0.01 {
                     let slid = (h - MAX_SLOPE) * 0.5;
                     pile.heights[end] -= slid;
@@ -3509,5 +3513,30 @@ mod tests {
             }
         }
         assert!(checked > 100);
+    }
+
+    #[test]
+    fn a_cursor_above_a_window_end_does_not_stop_its_snow_sliding_off() {
+        let mut s = Snow::new(1920.0, 1080.0, 0);
+        let segs = [seg(Some(7), 300.0, 1500.0, 500.0)];
+        s.update(0.0, &segs);
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(300.0, 500.0, 1200.0, 400.0).unwrap(),
+        )];
+        let n = s.piles[&Some(7)].heights.len();
+        for frame in 0..120 {
+            // Snow keeps piling onto the right end while the cursor rests far above it.
+            s.piles.get_mut(&Some(7)).unwrap().heights[n - 1] += 1.0;
+            s.brush(1499.0, 200.0, 0.0, 0.0, &rects);
+            s.update(1.0 / 60.0, &segs);
+            if frame > 30 {
+                let end = s.piles[&Some(7)].heights[n - 1];
+                assert!(
+                    end < MAX_SLOPE + 2.5,
+                    "a {end} px wall under a cursor far above"
+                );
+            }
+        }
     }
 }
