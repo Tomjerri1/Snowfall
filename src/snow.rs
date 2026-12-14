@@ -37,10 +37,11 @@ pub fn ground_owner(i: usize) -> Option<isize> {
 
 const MAX_SLOPE: f32 = 2.2;
 const ACCUMULATION: f32 = 1.8;
-/// Radius (px) of a window's rounded top corners (Windows 11), which the snow's bed follows down at its ends.
-const CORNER_RADIUS: f32 = 8.0;
-/// Superellipse exponent of those corners.
-const CORNER_EXPONENT: f32 = 2.5;
+/// Radius (px) of a window's rounded top corners, which the snow's bed follows down at its ends: Windows 11's 8 px
+/// at 125% scaling, so the snow covers the corner at common scales.
+const CORNER_RADIUS: f32 = 10.0;
+/// Superellipse exponent of those corners (2 is a circular arc).
+const CORNER_EXPONENT: f32 = 2.0;
 /// How much steeper (per 2 px column) snow may lie where its bed falls away down a rounded corner: it clings to it.
 const CLING_SLOPE: f32 = 2.8;
 /// Columns at each end of a window's pile relaxed every step, so snow keeps flowing to the ends and off them.
@@ -428,13 +429,25 @@ impl Pile {
             let first_x = run_start_x;
             let first_y = top_y(start_idx);
 
+            // At a window's own end the snow comes down the side all the way to the bottom of the rounded corner,
+            // so no sliver of the corner shows between them.
+            let corner = |at_end: bool, idx: usize| {
+                if at_end && !self.bed.is_empty() {
+                    self.y + CORNER_RADIUS
+                } else {
+                    bed_y(idx)
+                }
+            };
+            let left_y = corner(start_idx == 0, start_idx);
+            let right_y = corner(end_idx + 1 == self.heights.len(), end_idx);
             for (pb, dy) in [(&mut shadow_pb, 2.0), (&mut body_pb, 0.0)] {
-                pb.move_to(run_start_x, bed_y(start_idx) + dy);
+                pb.move_to(run_start_x, left_y + dy);
                 pb.line_to(first_x, first_y + dy);
                 for idx in start_idx..=end_idx {
                     pb.line_to(col_x(idx), top_y(idx) + dy);
                 }
-                pb.line_to(run_end_x, bed_y(end_idx) + dy);
+                pb.line_to(run_end_x, top_y(end_idx) + dy);
+                pb.line_to(run_end_x, right_y + dy);
                 for idx in (start_idx..=end_idx).rev() {
                     pb.line_to(col_x(idx), bed_y(idx) + dy);
                 }
@@ -3477,7 +3490,7 @@ mod tests {
             .unwrap()
             .bounds();
         assert!(
-            body.bottom() > 502.0,
+            body.bottom() > 500.0 + CORNER_RADIUS - 0.5,
             "the snow does not go down the corners: {body:?}"
         );
         // Floor piles have no corners.
