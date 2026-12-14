@@ -46,11 +46,11 @@ Get the latest version from the [Releases](https://github.com/Tomjerri1/Snowfall
 | Intensity | Amount of falling snow, shown in % |
 | Opacity | Opacity of the falling flakes (10-100%). Piles are not affected |
 | Strength | How strong the snowfall is (25-200%): scales the fall speed and the wind |
-| Frame rate | 20 / 30 / 60 FPS (the overlay boosts to 60 FPS while a window is being moved) |
+| Frame rate | **Auto** (default: one frame per refresh of your display, e.g. 60, 144 or 240 Hz) or a fixed 20 / 30 / 60 FPS (with a fixed rate the overlay still follows the display while a window is being moved) |
 | Accumulate | Where snow collects: **Windows**, **Dock** (top of the taskbar), **Ground** (bottom of the screen) |
 | Height limit | On: piles stop at a fixed height. Off: piles keep growing until they fill the screen |
 | Mouse pushes snow | Cursor pushes falling flakes |
-| Pause / Clear snow | Freeze the simulation / blow all snow away with a wind gust |
+| Pause / Clear snow | Freeze the simulation / blow all snow away with a wind gust (also while paused: only the gust moves, the rest of the snow stays frozen) |
 
 On Linux and macOS the settings window is replaced by the tray menu: Intensity, Opacity, Strength and Frame rate are submenus of presets, the other settings are check items. "Dock" is the top of the panel or Dock.
 
