@@ -36,7 +36,7 @@ Get the latest version from the [Releases](https://github.com/Tomjerri1/Snowfall
 | Action | Windows | Linux | macOS |
 |---|---|---|---|
 | Open settings | Left-click the tray icon | Click the tray icon (settings are in its menu) | Click the status bar icon (settings are in its menu) |
-| Menu | Right-click the tray icon (Settings, Pause/Resume, Clear snow, Exit) | Tray menu | Status bar menu |
+| Menu | Right-click the tray icon (Settings, Pause/Resume, Stop snowfall, Clear snow, Exit) | Tray menu | Status bar menu |
 | Quit | `Ctrl+Alt+Q` or tray menu → Exit | `Ctrl+Alt+Q` or tray menu → Quit | `Ctrl+Option+Q` or menu → Quit |
 
 ## Settings
@@ -51,10 +51,11 @@ Get the latest version from the [Releases](https://github.com/Tomjerri1/Snowfall
 | Height limit | On: piles stop at a fixed height. Off: piles keep growing until they fill the screen |
 | Mouse pushes snow | Cursor pushes falling flakes |
 | Pause / Clear snow | Freeze the simulation / blow all snow away with a wind gust (also while paused: only the gust moves, the rest of the snow stays frozen) |
+| Stop snowfall | No new snow falls; flakes in the air finish falling and the snow that has landed stays. Off again, snowfall resumes from the top |
 
 On Linux and macOS the settings window is replaced by the tray menu: Intensity, Opacity, Strength and Frame rate are submenus of presets, the other settings are check items. "Dock" is the top of the panel or Dock.
 
-Settings are saved automatically and restored on the next start (Pause is not saved). The file is `settings.txt` in:
+Settings are saved automatically and restored on the next start (Pause and Stop snowfall are not saved). The file is `settings.txt` in:
 
 - Windows: `%APPDATA%\Snowfall\`
 - macOS: `~/Library/Application Support/Snowfall/`
