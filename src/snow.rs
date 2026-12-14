@@ -96,16 +96,17 @@ const SINK_SETTLE_FRAC: f32 = 0.02;
 
 /// True when a resting or sinking cursor has gone into a drift: its top is below the snow around the brush. Such a
 /// cursor is covered over instead of digging a shaft up to the surface.
-fn cursor_buried(heights: &[f32], x_start: f32, base: f32, cx: f32, cy: f32) -> bool {
+fn cursor_buried(heights: &[f32], bed: &[f32], x_start: f32, base: f32, cx: f32, cy: f32) -> bool {
+    // The mean surface (screen y) of the snow around the brush, which lies lower on a rounded corner's bed.
     let (mut sum, mut n) = (0.0f32, 0usize);
     for (i, &h) in heights.iter().enumerate() {
         let dx = (x_start + i as f32 * 2.0 + 1.0 - cx).abs();
         if (BRUSH_RADIUS..BRUSH_RADIUS + 12.0).contains(&dx) {
-            sum += h;
+            sum += base + bed.get(i).copied().unwrap_or(0.0) - h;
             n += 1;
         }
     }
-    n > 0 && cy - CURSOR_CORE > base - sum / n as f32 + 2.0
+    n > 0 && cy - CURSOR_CORE > sum / n as f32 + 2.0
 }
 
 /// The part of a window pile under the cursor's solid core: for each column `lo..lo + limits.len()` the
@@ -118,13 +119,15 @@ struct CursorDisc {
 }
 
 impl CursorDisc {
+    /// `base` is the window's top edge; `bed` lowers it at the rounded corners (see `corner_bed`).
     fn new(
         heights: &[f32],
+        bed: &[f32],
         x_start: f32,
         base: f32,
         (cx, cy, pushing): (f32, f32, bool),
     ) -> Option<Self> {
-        if !pushing && cursor_buried(heights, x_start, base, cx, cy) {
+        if !pushing && cursor_buried(heights, bed, x_start, base, cx, cy) {
             return None;
         }
         let r = CURSOR_CORE;
@@ -134,6 +137,7 @@ impl CursorDisc {
         let mut lo = None;
         let mut limits = Vec::new();
         for i in first..last {
+            let base = base + bed.get(i).copied().unwrap_or(0.0);
             let dx = x_start + i as f32 * 2.0 + 1.0 - cx;
             let s = (r * r - dx * dx).max(0.0).sqrt();
             if dx.abs() >= r || cy - s > base {
@@ -1390,7 +1394,8 @@ impl Snow {
                     let plow_frac = PLOW_FRAC * (speed / 60.0).clamp(0.0, 1.0)
                         + 0.6 * ((speed - FLING_MIN_SPEED) / 900.0).clamp(0.0, 1.0);
                     // A cursor that has sunk into the drift digs nothing, and the snow closes over it.
-                    let sunk = !pushing && cursor_buried(&pile.heights, pile.x_start, base, cx, cy);
+                    let sunk = !pushing
+                        && cursor_buried(&pile.heights, &pile.bed, pile.x_start, base, cx, cy);
                     if sunk {
                         // The snow closes over it gradually: each step it moves a small share of the way to how
                         // it would settle.
@@ -1416,6 +1421,8 @@ impl Snow {
                         if dx.abs() >= radius {
                             continue;
                         }
+                        // This column's snow starts on its bed, lower on a rounded corner.
+                        let base = base + pile.drop(i);
                         let mut new_h = h;
                         let s = (radius * radius - dx * dx).sqrt();
                         // Only where the circle crosses the surface: a cursor that has sunk into a drift is
@@ -1620,8 +1627,13 @@ impl Snow {
                         // touching the snow further away. Neither this nor the relax below moves snow across the
                         // cursor, which holds up the walls beside it; otherwise snow slides back under the cursor
                         // and flickers.
-                        let disc =
-                            CursorDisc::new(&pile.heights, pile.x_start, base, (cx, cy, pushing));
+                        let disc = CursorDisc::new(
+                            &pile.heights,
+                            &pile.bed,
+                            pile.x_start,
+                            base,
+                            (cx, cy, pushing),
+                        );
                         let (lo, hi) = (min_c, max_c);
                         match disc.as_ref().map(CursorDisc::range) {
                             Some((b_lo, b_hi)) => {
@@ -1972,7 +1984,8 @@ impl Snow {
                             if col_idx >= 0 && (col_idx as usize) < pile.heights.len() {
                                 let h = pile.heights[col_idx as usize];
                                 let mut surface_y = pile.y + pile.drop(col_idx as usize) - h;
-                                let mut land_limit = seg.y + 10.0;
+                                // On a rounded corner the snow lies lower, so the band reaches lower too.
+                                let mut land_limit = seg.y + 10.0 + pile.drop(col_idx as usize);
                                 if is_floor_like(seg.owner) && h > 0.0 {
                                     // If the base of this pile is covered by a window, the pile is not visible here:
                                     // let the flake fall down to the base line.
@@ -2031,7 +2044,7 @@ impl Snow {
                     // its disc, and a flake that lands on it is gone.
                     let disc = match self.cursor {
                         Some(cursor) if !is_floor_like(land_seg_owner) => {
-                            CursorDisc::new(&pile.heights, pile.x_start, pile.y, cursor)
+                            CursorDisc::new(&pile.heights, &pile.bed, pile.x_start, pile.y, cursor)
                         }
                         _ => None,
                     };
@@ -2230,9 +2243,9 @@ impl Snow {
             // Snow keeps flowing to the ends, down the rounded corners. The end column stands at most a slope's
             // step above the bare edge beyond it; what slides past it is collected and drops off as lumps. None of
             // this moves snow across the cursor.
-            let disc = self
-                .cursor
-                .and_then(|cursor| CursorDisc::new(&pile.heights, pile.x_start, pile.y, cursor));
+            let disc = self.cursor.and_then(|cursor| {
+                CursorDisc::new(&pile.heights, &pile.bed, pile.x_start, pile.y, cursor)
+            });
             let ends = END_RELAX_COLS.min(num_cols - 1);
             for (lo, hi) in [(0, ends), (num_cols - 1 - ends, num_cols - 1)] {
                 if relax_range_around(
@@ -3502,6 +3515,8 @@ mod tests {
     fn a_fast_flake_lands_only_if_it_crossed_over_the_window() {
         let mut s = Snow::new(1600.0, 900.0, 0);
         s.strength = 0.0;
+        // Square corners: this is about crossing the window's edge, not about landing on a rounded corner.
+        s.set_corner_radius(0.0);
         let segs = [seg(Some(7), 100.0, 1100.0, 300.0)];
         s.update(0.0, &segs);
         // In one 0.1 s step from (90, 300) to (101, 314): it reaches the window's left edge only below the
@@ -3691,5 +3706,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_cursor_and_landings_follow_the_corner_bed() {
+        let mut s = Snow::new(1200.0, 900.0, 0);
+        // A deep corner, as on macOS Tahoe.
+        s.set_corner_radius(26.0);
+        let segs = [seg(Some(7), 200.0, 1000.0, 500.0)];
+        s.update(0.0, &segs);
+        let p = s.piles.get_mut(&Some(7)).unwrap();
+        for h in p.heights.iter_mut() {
+            *h = 2.0;
+        }
+        let drop0 = p.bed[0];
+        assert!(drop0 > 10.0);
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(200.0, 500.0, 800.0, 400.0).unwrap(),
+        )];
+        // A resting cursor just above the corner's snow, below the window's top edge, does not touch it.
+        let surface = 500.0 + drop0 - 2.0;
+        s.brush(201.0, surface - CURSOR_CORE - 3.0, 0.0, 0.0, &rects);
+        assert_eq!(s.piles[&Some(7)].heights[0], 2.0);
+        // A slow flake reaches the snow down on the corner, below where the band ends along the flat edge, and
+        // lands there. (The cursor pushed some snow off the shallower columns beside it; that is not this.)
+        s.flakes.clear();
+        s.spawn_brush_thrown(201.0, surface - 0.5, 0.0, 60.0, 0);
+        s.flakes[0].ballistic = 0.0;
+        s.strength = 0.0;
+        s.update(0.016, &segs);
+        assert!(
+            s.flakes.is_empty(),
+            "the flake fell through the snow on the corner"
+        );
     }
 }
