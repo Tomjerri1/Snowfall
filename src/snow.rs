@@ -872,16 +872,11 @@ impl Snow {
         }
 
         let len = pile_heights.len() as isize;
-        // Only a fast stroke throws the snow that does not fit on the berm; a slow one pushes it further along.
+        // A fast stroke throws the snow that does not fit on the heap; on a slow one it packs into the heap. Either
+        // way the snow further ahead keeps its shape until the heap reaches it.
         let throws = speed >= FLING_MIN_SPEED;
-        let mut carry = 0.0f32;
-        let mut k = 0usize;
-        loop {
-            let amt = weights.get(k).map_or(0.0, |w| berm_amt * w) + carry;
-            carry = 0.0;
-            if k >= w_cols && amt <= 0.01 {
-                break;
-            }
+        for (k, &w) in weights.iter().enumerate() {
+            let amt = berm_amt * w;
             let target_col = start_c + (k as isize) * step;
             if target_col < 0 || target_col >= len {
                 // Whatever reaches the end of the window falls off its edge.
@@ -891,43 +886,35 @@ impl Snow {
                 if let Some(d) = diag {
                     d.curtain_mass += amt;
                 }
-                break;
+                continue;
             }
             let idx = target_col as usize;
-            // The cap falls off ahead of the plow, so the berm is a mound sloping away from the cursor rather
-            // than a flat-topped wall; its front still stands above the undisturbed snow.
-            let ahead = (k as f32 / w_cols as f32).min(1.0);
-            let col_cap = max_allowed * (0.7 + 0.3 * (1.0 - ahead * ahead));
+            // The cap falls off ahead of the plow, so the heap is a mound sloping away from the cursor.
+            let ahead = k as f32 / w_cols as f32;
+            let col_cap = max_allowed * (0.6 + 0.4 * (1.0 - ahead * ahead));
             let old_h = pile_heights[idx];
-            let room = (col_cap - old_h).max(0.0);
-            let kept = amt.min(room);
+            let kept = amt.min((col_cap - old_h).max(0.0));
             pile_heights[idx] = old_h + kept;
             if let Some(d) = diag {
                 d.berm_mass += kept;
             }
-            let excess = amt - kept;
-            if excess > 0.0 {
-                if throws && *total_spawned < 40 {
-                    let col_x = pile_x_start + idx as f32 * 2.0 + 1.0;
-                    let surface_y = base_y - pile_heights[idx];
-                    let bvx = if dir != 0 {
-                        ((dir as f32) * (30.0 + 0.1 * speed)).clamp(-350.0, 350.0)
-                            + rng.gen_range(-40.0..40.0)
-                    } else {
-                        let s_sign = (col_x - cx).signum();
-                        let s_sign = if s_sign == 0.0 { 1.0 } else { s_sign };
-                        s_sign * rng.gen_range(30.0..90.0)
-                    };
-                    let bvy = rng.gen_range(-20.0..40.0);
-                    scratch_spawn_actions.push((col_x, surface_y, bvx, bvy, skip_owner));
-                    *total_spawned += 1;
-                } else if !throws {
-                    carry = excess;
-                }
+            if amt > kept && throws && *total_spawned < 40 {
+                let col_x = pile_x_start + idx as f32 * 2.0 + 1.0;
+                let surface_y = base_y - pile_heights[idx];
+                let bvx = if dir != 0 {
+                    ((dir as f32) * (30.0 + 0.1 * speed)).clamp(-350.0, 350.0)
+                        + rng.gen_range(-40.0..40.0)
+                } else {
+                    let s_sign = (col_x - cx).signum();
+                    let s_sign = if s_sign == 0.0 { 1.0 } else { s_sign };
+                    s_sign * rng.gen_range(30.0..90.0)
+                };
+                let bvy = rng.gen_range(-20.0..40.0);
+                scratch_spawn_actions.push((col_x, surface_y, bvx, bvy, skip_owner));
+                *total_spawned += 1;
             }
             *min_c_ref = (*min_c_ref).min(idx);
             *max_c_ref = (*max_c_ref).max(idx);
-            k += 1;
         }
     }
 
@@ -1214,7 +1201,8 @@ impl Snow {
 
                     if total_removed > 0.0 {
                         let speed_val = (cvx * cvx + cvy * cvy).sqrt();
-                        let dir = if cvx.abs() > 40.0 {
+                        // A mostly vertical stroke parts the snow to both sides instead of pushing it.
+                        let dir = if cvx.abs() > 40.0 && cvx.abs() > cvy.abs() * 0.5 {
                             cvx.signum() as i32
                         } else {
                             0
@@ -1264,13 +1252,15 @@ impl Snow {
                         let full_right =
                             o_data.map_or(pile.x_start + len as f32 * 2.0, |d| d.full_right);
 
+                        // A compact heap just outside the brush, like snow gathered in front of a blade.
                         let touched_columns = touched_points.len();
-                        let w_cols = (1.5 * touched_columns as f32).max(24.0).round() as usize;
+                        let w_cols =
+                            (touched_columns as f32 * 0.6).clamp(8.0, 16.0).round() as usize;
+                        let col_of = |x: f32| ((x - pile.x_start - 1.0) / 2.0).round() as isize;
 
                         let mut diag_ref = self.brush_diag.take();
                         if dir != 0 {
-                            let edge_x = cx + (dir as f32) * radius;
-                            let start_c = ((edge_x - pile.x_start - 1.0) / 2.0).round() as isize;
+                            let start_c = col_of(cx + (dir as f32) * radius);
                             Self::distribute_berm(
                                 remaining_part,
                                 start_c,
@@ -1294,11 +1284,12 @@ impl Snow {
                                 pile.x_start,
                             );
                         } else {
+                            // Both heaps start outside the brush: snow put under the cursor would be swept up again
+                            // on the next step and flash in and out.
                             let half_rem = remaining_part * 0.5;
-                            let cx_col_b = ((cx - pile.x_start - 1.0) / 2.0).round() as isize;
                             Self::distribute_berm(
                                 half_rem,
-                                cx_col_b,
+                                col_of(cx + radius),
                                 1,
                                 &mut pile.heights,
                                 &mut min_c,
@@ -1320,7 +1311,7 @@ impl Snow {
                             );
                             Self::distribute_berm(
                                 half_rem,
-                                cx_col_b,
+                                col_of(cx - radius),
                                 -1,
                                 &mut pile.heights,
                                 &mut min_c,
@@ -1343,11 +1334,18 @@ impl Snow {
                         }
                         self.brush_diag = diag_ref;
 
-                        if min_c <= max_c {
-                            // Rounds the crest of the berm and the rims of the plowed trench.
-                            smooth_range(&mut pile.heights, min_c.saturating_sub(4), max_c + 4, 2);
-                            pile.dirty = true;
-                        }
+                        // Rounds the crest of the heap and the rims of the trench, without touching the snow
+                        // further away.
+                        let near_lo = col_of(cx - radius).max(0) as usize;
+                        let near_hi = col_of(cx + radius).max(0) as usize;
+                        let span = w_cols + 2;
+                        smooth_range(
+                            &mut pile.heights,
+                            near_lo.saturating_sub(span),
+                            near_hi + span,
+                            1,
+                        );
+                        pile.dirty = true;
                         if min_c <= max_c
                             && relax_range(
                                 &mut pile.heights,
@@ -2494,5 +2492,64 @@ mod tests {
             s.brush(x, 490.0, speed, 0.0, &rects);
         }
         assert!(s.flakes.is_empty(), "{} flakes thrown", s.flakes.len());
+    }
+
+    #[test]
+    fn plowing_keeps_the_snow_ahead_of_the_heap() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        s.height_limit = false;
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        for (i, h) in s
+            .piles
+            .get_mut(&Some(7))
+            .unwrap()
+            .heights
+            .iter_mut()
+            .enumerate()
+        {
+            *h = if (i / 6) % 2 == 0 { 6.0 } else { 12.0 };
+        }
+        let before = s.piles[&Some(7)].heights.clone();
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        let mut x = 150.0f32;
+        while x < 300.0 {
+            x += 4.0;
+            s.brush(x, 494.0, 240.0, 0.0, &rects);
+        }
+        // The heap ends about 60 px past the cursor; the bumps beyond it stay as they were.
+        let after = &s.piles[&Some(7)].heights;
+        for i in 140..after.len() {
+            assert_eq!(after[i], before[i], "column {i} changed");
+        }
+    }
+
+    #[test]
+    fn vertical_stroke_puts_no_snow_under_the_cursor() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = 6.0;
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        let centre = 200; // x = 501
+        for step in 0..12 {
+            let prev = s.piles[&Some(7)].heights[centre - 5..=centre + 5].to_vec();
+            s.brush(501.0, 470.0 + step as f32 * 3.0, 0.0, 300.0, &rects);
+            let now = &s.piles[&Some(7)].heights[centre - 5..=centre + 5];
+            for (a, b) in prev.iter().zip(now) {
+                assert!(
+                    b <= a,
+                    "snow grew under the cursor at step {step}: {a} -> {b}"
+                );
+            }
+        }
     }
 }
