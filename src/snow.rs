@@ -43,8 +43,23 @@ const CLEAR_FRONT_SPEED: f32 = 1000.0;
 const CLEAR_GUST_WIND: f32 = 1250.0;
 const CLEAR_SWIRL_SPEED: f32 = 500.0;
 const CLEAR_SWIRL_RATE: f32 = 5.0;
+/// Gravity (px/s²) the snow on a window feels in the window's frame; the window must decelerate harder than this
+/// for its snow to leave it.
+const HOP_GRAVITY: f32 = 2600.0;
+/// Share of the window's acceleration that is passed on to the snow resting on it.
+const HOP_COUPLING: f32 = 0.5;
+/// Launch speed (px/s) below which the snow stays on the window.
+const HOP_MIN_SPEED: f32 = 150.0;
+/// Fastest launch (px/s); with `THROWN_SETTLE` the flakes rise about 80 px.
+const HOP_MAX_SPEED: f32 = 650.0;
 /// Snow depth (px) that turns into one falling flake when a pile goes away.
 const RELEASE_SNOW_PER_FLAKE: f32 = 1.2;
+/// Most flakes one scatter may create.
+const SCATTER_MAX_FLAKES: usize = 600;
+/// How quickly (1/s) the extra velocity of snow thrown off a window fades into a normal fall.
+const THROWN_SETTLE: f32 = 7.0;
+/// How quickly (1/s) the extra velocity of other pushed snow fades.
+const DEFAULT_SETTLE: f32 = 2.5;
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
@@ -124,6 +139,8 @@ pub struct Flake {
     pub extra: bool,
     pub ballistic: f32,
     pub skip_owner: isize,
+    /// Rate (1/s) at which `bvx`/`bvy` fade away.
+    pub settle: f32,
 }
 
 pub struct Pile {
@@ -136,6 +153,11 @@ pub struct Pile {
     pub cached_body_path: Option<tiny_skia::Path>,
     pub cached_top_path: Option<tiny_skia::Path>,
     pub cached_shader: Option<tiny_skia::Shader<'static>>,
+    /// Upward speed (px/s) the snow is gaining relative to its window while the window decelerates, see
+    /// `Snow::step_hops`.
+    pub launch: f32,
+    /// Upward speed of the window under the pile in the previous step (px/s).
+    pub surface_up: f32,
 }
 
 impl Pile {
@@ -329,6 +351,8 @@ pub struct Snow {
     pub clear_hold_time: f32,
     pub refill_from_top: bool,
     pub clear_dir: f32,
+    /// The window being dragged and its upward speed (px/s), see `set_dragged`.
+    pub dragged: Option<(isize, f32)>,
 }
 
 impl Snow {
@@ -408,6 +432,7 @@ impl Snow {
             clear_hold_time: 0.0,
             refill_from_top: false,
             clear_dir: 1.0,
+            dragged: None,
         }
     }
 
@@ -435,6 +460,7 @@ impl Snow {
             extra: false,
             ballistic: 0.0,
             skip_owner: 0,
+            settle: DEFAULT_SETTLE,
         }
     }
 
@@ -677,39 +703,20 @@ impl Snow {
         }
     }
 
+    /// Snow shaken off a dragged window: a regular flake with the throw as an extra velocity that fades out
+    /// (no ballistic gravity), after which it drifts down like any other flake.
     pub fn spawn_thrown(&mut self, x: f32, y: f32, bvx: f32, bvy: f32, skip_owner: isize) {
         let extra_count = self.flakes.iter().filter(|f| f.extra).count();
         if extra_count >= 1500 {
             return;
         }
-        let mut rng = rand::thread_rng();
-        let r = rng.gen_range(1.4..3.0);
-        let bucket_idx = Self::get_bucket_idx(r);
-        let depth = 0.8;
-        let vy = 40.0 + depth * 100.0;
-        let vx = rng.gen_range(-10.0..10.0);
-        let alpha = 0.9;
-        let sway_phase = rng.gen_range(0.0..std::f32::consts::TAU);
-        let ballistic = rng.gen_range(0.9..1.4);
-
-        self.flakes.push(Flake {
-            x,
-            y,
-            vx,
-            vy,
-            bvx,
-            bvy,
-            r,
-            alpha,
-            sway_phase,
-            depth,
-            bucket_idx,
-            fade: 1.0,
-            fade_target: 1.0,
-            extra: true,
-            ballistic,
-            skip_owner,
-        });
+        let mut flake = Self::near_flake(&mut rand::thread_rng(), x, y);
+        flake.bvx = bvx;
+        flake.bvy = bvy;
+        flake.extra = true;
+        flake.skip_owner = skip_owner;
+        flake.settle = THROWN_SETTLE;
+        self.flakes.push(flake);
     }
 
     pub fn spawn_brush_thrown(&mut self, x: f32, y: f32, bvx: f32, bvy: f32, skip_owner: isize) {
@@ -744,6 +751,7 @@ impl Snow {
             extra: true,
             ballistic,
             skip_owner,
+            settle: DEFAULT_SETTLE,
         });
     }
 
@@ -786,6 +794,7 @@ impl Snow {
                 extra: true,
                 ballistic,
                 skip_owner: 0,
+                settle: DEFAULT_SETTLE,
             });
         }
     }
@@ -1423,6 +1432,8 @@ impl Snow {
                         cached_body_path: None,
                         cached_top_path: None,
                         cached_shader: None,
+                        launch: 0.0,
+                        surface_up: 0.0,
                     },
                 );
             }
@@ -1476,6 +1487,7 @@ impl Snow {
                                 extra: true,
                                 ballistic: 0.0,
                                 skip_owner: 0,
+                                settle: DEFAULT_SETTLE,
                             });
                         }
                     }
@@ -1565,8 +1577,9 @@ impl Snow {
                     flake.bvy *= (-4.0 * dt).exp();
                 }
             } else {
-                flake.bvx *= (-2.5 * dt).exp();
-                flake.bvy *= (-2.5 * dt).exp();
+                let fade = (-flake.settle * dt).exp();
+                flake.bvx *= fade;
+                flake.bvy *= fade;
             }
 
             let mut landed = false;
@@ -1866,6 +1879,112 @@ impl Snow {
         for (owner, pile) in &mut self.piles {
             pile.update_cache(*owner, &self.owner_data);
         }
+
+        self.step_hops(dt);
+    }
+
+    /// Tells the simulation which window is being dragged and how fast it moves up (px/s, negative when moving
+    /// down), or `None` when nothing is dragged. Drives the hop of the snow on that window.
+    pub fn set_dragged(&mut self, dragged: Option<(isize, f32)>) {
+        self.dragged = dragged;
+    }
+
+    /// Lets the snow on a window scatter when the window is jerked. In the window's frame the snow feels gravity
+    /// plus the window's own acceleration, so a window that moves up and stops (or drops away quickly) throws its
+    /// snow up: part of the pile breaks into flakes that fly up and drift back down onto the window.
+    fn step_hops(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let dt = dt.min(0.05);
+        let mut launches = Vec::new();
+        for (owner, pile) in &mut self.piles {
+            let Some(id) = *owner else {
+                continue;
+            };
+            if id < 0 {
+                continue; // docks and grounds never move
+            }
+            let surface_up = match self.dragged {
+                Some((dragged, up)) if dragged == id => up,
+                _ => 0.0,
+            };
+            let surface_accel = (surface_up - pile.surface_up) / dt;
+            pile.surface_up = surface_up;
+
+            // Positive while the window decelerates harder than gravity: the snow keeps going and gains speed
+            // relative to the window. Once the push ends, whatever speed was gained launches the snow.
+            let rel_accel = -(HOP_GRAVITY + HOP_COUPLING * surface_accel);
+            if rel_accel > 0.0 {
+                pile.launch = (pile.launch + rel_accel * dt).min(HOP_MAX_SPEED);
+            } else if pile.launch > 0.0 {
+                if pile.launch >= HOP_MIN_SPEED {
+                    launches.push((id, pile.launch));
+                }
+                pile.launch = 0.0;
+            }
+        }
+        for (id, speed) in launches {
+            self.scatter_owner(id, speed);
+        }
+    }
+
+    /// Breaks part of the snow on window `owner` into flakes thrown up at about `speed` px/s. The flakes may land on
+    /// the same window again.
+    fn scatter_owner(&mut self, owner: isize, speed: f32) {
+        let key = Some(owner);
+        let Some(intervals) = self
+            .owner_data
+            .get(&key)
+            .map(|d| d.visible_intervals.clone())
+        else {
+            return;
+        };
+        let Some(pile) = self.piles.get_mut(&key) else {
+            return;
+        };
+        let mut rng = rand::thread_rng();
+        // A harder jerk shakes more snow loose.
+        let share = (speed / HOP_MAX_SPEED).clamp(0.3, 0.8);
+        let mut spawns = Vec::new();
+        for (i, h) in pile.heights.iter_mut().enumerate() {
+            if *h <= 0.5 {
+                continue;
+            }
+            let col_x = pile.x_start + i as f32 * 2.0 + 1.0;
+            if !intervals.iter().any(|&(a, b)| col_x >= a && col_x <= b) {
+                continue;
+            }
+            let removed = *h * share;
+            *h -= removed;
+            // Roughly one flake per landing's worth of snow, at most two per column.
+            let count = ((removed / ACCUMULATION).round() as usize).clamp(1, 2);
+            for _ in 0..count {
+                let y = pile.y - *h - rng.gen_range(0.0..removed.max(0.1));
+                spawns.push((col_x, y));
+            }
+        }
+        if spawns.is_empty() {
+            return;
+        }
+        pile.dirty = true;
+
+        // Spread the flake budget evenly over the whole width, so a wide window scatters along all of its edge.
+        let extra = self.flakes.iter().filter(|f| f.extra).count();
+        let room = 1500usize.saturating_sub(extra).min(SCATTER_MAX_FLAKES);
+        if spawns.len() > room {
+            // A random subset keeps the flakes spread over the whole width.
+            spawns.shuffle(&mut rng);
+            spawns.truncate(room);
+        }
+        for (x, y) in spawns {
+            let mut flake = Self::near_flake(&mut rng, x, y);
+            flake.bvx = rng.gen_range(-60.0..60.0);
+            flake.bvy = -speed * rng.gen_range(0.6..1.1);
+            flake.extra = true;
+            flake.settle = THROWN_SETTLE;
+            self.flakes.push(flake);
+        }
     }
 
     fn draw_pile(&self, pixmap: &mut PixmapMut, pile: &Pile) {
@@ -2156,6 +2275,50 @@ mod tests {
             .cloned()
             .fold(0.0f32, f32::max);
         assert!(max_h > 0.0);
+    }
+
+    #[test]
+    fn snow_scatters_when_a_rising_window_stops() {
+        let mut s = Snow::new(800.0, 600.0, 0);
+        let segs = [seg(Some(1), 0.0, 400.0, 300.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(1)).unwrap().heights.iter_mut() {
+            *h = 8.0;
+        }
+        let before: f32 = s.piles[&Some(1)].heights.iter().sum();
+
+        // Dragged up at a steady speed: the snow stays on the window.
+        s.set_dragged(Some((1, 1200.0)));
+        for _ in 0..30 {
+            s.update(1.0 / 144.0, &segs);
+        }
+        let is_scattered = |f: &&Flake| f.extra && f.settle == THROWN_SETTLE;
+        assert!(!s.flakes.iter().any(|f| is_scattered(&f)));
+
+        // The window stops: part of the pile turns into flakes thrown upward that may land on it again.
+        s.set_dragged(None);
+        s.update(1.0 / 144.0, &segs);
+        s.update(1.0 / 144.0, &segs);
+        let after: f32 = s.piles[&Some(1)].heights.iter().sum();
+        assert!(after < before);
+        let thrown: Vec<_> = s.flakes.iter().filter(is_scattered).collect();
+        assert!(!thrown.is_empty());
+        assert!(thrown.iter().all(|f| f.bvy < 0.0 && f.skip_owner == 0));
+    }
+
+    #[test]
+    fn thrown_snow_looks_like_regular_snow() {
+        let mut s = Snow::new(800.0, 600.0, 0);
+        for _ in 0..50 {
+            s.spawn_thrown(100.0, 100.0, 0.0, -300.0, 1);
+        }
+        for f in &s.flakes {
+            assert!(f.depth >= 0.5);
+            assert_eq!(f.vy, 40.0 + f.depth * 100.0);
+            assert_eq!(f.alpha, 0.3 + f.depth * 0.65);
+            assert_eq!(f.ballistic, 0.0);
+            assert_eq!(f.settle, THROWN_SETTLE);
+        }
     }
 
     #[test]
