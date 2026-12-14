@@ -173,7 +173,8 @@ fn main() {
         }
         backend.set_overlay_visible(true);
 
-        if state.paused.load(Ordering::Relaxed) {
+        // "Clear snow" still runs while paused: the simulation keeps going until the sweep is over.
+        if state.paused.load(Ordering::Relaxed) && !snow.is_clearing() {
             std::thread::sleep(Duration::from_millis(150));
             last_time = Instant::now();
             prev_cursor_pos = None;
@@ -480,6 +481,7 @@ fn main() {
         };
         snow.window_rects.clear();
         snow.window_rects.extend_from_slice(&win_rects);
+        snow.frozen = state.paused.load(Ordering::Relaxed);
         snow.update(dt.min(0.1), &cached_segments);
         let update_duration = update_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
 
