@@ -126,6 +126,15 @@ impl Backend for X11Backend {
         self.overlay.bounds()
     }
 
+    fn corner_radius(&self) -> f32 {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let scale = ["GDK_SCALE", "QT_SCALE_FACTOR"]
+            .iter()
+            .find_map(|name| std::env::var(name).ok()?.trim().parse::<f32>().ok())
+            .unwrap_or(1.0);
+        crate::sys::linux_corner_radius(&desktop, scale)
+    }
+
     fn monitors(&self) -> Vec<Monitor> {
         let mut cache = self.monitors.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, list)) = cache.as_ref() {
