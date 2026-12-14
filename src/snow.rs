@@ -74,7 +74,7 @@ const HOP_GRAVITY: f32 = 2600.0;
 const HOP_COUPLING: f32 = 0.5;
 /// Launch speed (px/s) below which the snow stays on the window.
 const HOP_MIN_SPEED: f32 = 150.0;
-/// Fastest launch (px/s); with `THROWN_SETTLE` the flakes rise about 80 px.
+/// Fastest launch (px/s); with `HOP_SETTLE` the flakes rise about 150 px.
 const HOP_MAX_SPEED: f32 = 650.0;
 /// Snow depth (px) that turns into one falling flake when a pile goes away.
 const RELEASE_SNOW_PER_FLAKE: f32 = 1.2;
@@ -82,6 +82,10 @@ const RELEASE_SNOW_PER_FLAKE: f32 = 1.2;
 const SCATTER_MAX_FLAKES: usize = 600;
 /// How quickly (1/s) the extra velocity of snow thrown off a window fades into a normal fall.
 const THROWN_SETTLE: f32 = 7.0;
+/// How quickly (1/s) the upward speed of snow hopping off a window that stopped rising fades: slowly enough that
+/// it flies well up and takes its time coming back down. (Kept apart from `DEFAULT_SETTLE`, which the tests use to
+/// tell hopping snow from other extra flakes.)
+const HOP_SETTLE: f32 = 2.4;
 /// How quickly (1/s) the extra velocity of other pushed snow fades.
 const DEFAULT_SETTLE: f32 = 2.5;
 
@@ -2340,8 +2344,11 @@ impl Snow {
         self.step_hops(dt);
     }
 
-    /// Tells the simulation which window is being dragged and how fast it moves up (px/s, negative when moving
-    /// down), or `None` when nothing is dragged. Drives the hop of the snow on that window.
+    /// The cursor is not at the snow (it holds a dragged window): nothing is held up by it until it brushes again.
+    pub fn forget_cursor(&mut self) {
+        self.cursor = None;
+    }
+
     /// Sets the radius of windows' rounded top corners (0 for square ones), as the display scale has it. The snow
     /// on every window lies down corners that size.
     pub fn set_corner_radius(&mut self, radius: f32) {
@@ -2358,6 +2365,8 @@ impl Snow {
         }
     }
 
+    /// Tells the simulation which window is being dragged and how fast it moves up (px/s, negative when moving
+    /// down), or `None` when nothing is dragged. Drives the hop of the snow on that window.
     pub fn set_dragged(&mut self, dragged: Option<(isize, f32)>) {
         self.dragged = dragged;
     }
@@ -2396,9 +2405,14 @@ impl Snow {
             // Positive while the window decelerates harder than gravity: the snow keeps going and gains speed
             // relative to the window. Once the push ends, whatever speed was gained launches the snow.
             let rel_accel = -(HOP_GRAVITY + HOP_COUPLING * surface_accel);
-            if rel_accel > 0.0 {
+            let pushed = rel_accel > 0.0;
+            if pushed {
                 pile.launch = (pile.launch + rel_accel * dt).min(HOP_MAX_SPEED);
-            } else if pile.launch > 0.0 {
+            }
+            // The snow leaves once the push is over, or at once if a hard stop already gave it all the speed it can
+            // take, rather than a step later.
+            let full = pile.launch >= HOP_MAX_SPEED;
+            if (!pushed || full) && pile.launch > 0.0 {
                 if pile.launch >= HOP_MIN_SPEED {
                     launches.push((id, pile.launch));
                 }
@@ -2465,7 +2479,7 @@ impl Snow {
             flake.bvx = rng.gen_range(-60.0..60.0);
             flake.bvy = -speed * rng.gen_range(0.6..1.1);
             flake.extra = true;
-            flake.settle = THROWN_SETTLE;
+            flake.settle = HOP_SETTLE;
             self.flakes.push(flake);
         }
     }
@@ -2899,7 +2913,7 @@ mod tests {
         for _ in 0..30 {
             s.update(1.0 / 144.0, &segs);
         }
-        let is_scattered = |f: &&Flake| f.extra && f.settle == THROWN_SETTLE;
+        let is_scattered = |f: &&Flake| f.extra && f.settle == HOP_SETTLE;
         assert!(!s.flakes.iter().any(|f| is_scattered(&f)));
 
         // The window stops: part of the pile turns into flakes thrown upward that may land on it again.
@@ -2911,6 +2925,31 @@ mod tests {
         let thrown: Vec<_> = s.flakes.iter().filter(is_scattered).collect();
         assert!(!thrown.is_empty());
         assert!(thrown.iter().all(|f| f.bvy < 0.0 && f.skip_owner == 0));
+    }
+
+    #[test]
+    fn snow_hops_well_up_when_a_rising_window_stops() {
+        let mut s = Snow::new(800.0, 900.0, 0);
+        let segs = [seg(Some(1), 0.0, 400.0, 600.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(1)).unwrap().heights.iter_mut() {
+            *h = 8.0;
+        }
+        s.set_dragged(Some((1, 1200.0)));
+        for _ in 0..30 {
+            s.update(1.0 / 144.0, &segs);
+        }
+        s.set_dragged(None);
+        let mut highest = f32::MAX;
+        for _ in 0..600 {
+            s.update(1.0 / 144.0, &segs);
+            for f in s.flakes.iter().filter(|f| f.extra) {
+                highest = highest.min(f.y);
+            }
+        }
+        // The pile's top is at y = 592.
+        let rise = 592.0 - highest;
+        assert!(rise > 120.0, "the snow hopped only {rise} px");
     }
 
     #[test]
