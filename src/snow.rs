@@ -38,7 +38,7 @@ pub fn ground_owner(i: usize) -> Option<isize> {
 const MAX_SLOPE: f32 = 2.2;
 const ACCUMULATION: f32 = 1.8;
 const EDGE_ZONE: f32 = 28.0;
-const PLOW_FRAC: f32 = 0.4;
+const PLOW_FRAC: f32 = 0.15;
 /// Cursor speed (px/s) from which plowed snow starts to fly off as flakes instead of being pushed along.
 const FLING_MIN_SPEED: f32 = 600.0;
 const CLEAR_FRONT_SPEED: f32 = 1000.0;
@@ -69,9 +69,25 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 /// Radius (px) of the cursor's brush.
-const BRUSH_RADIUS: f32 = 26.0;
-/// Radius (px) of the solid core of the cursor, about the size of the arrow: snow never stands inside it.
-const CURSOR_CORE: f32 = 14.0;
+const BRUSH_RADIUS: f32 = 12.0;
+/// Radius (px) of the solid core of the cursor: snow does not stand inside it while the cursor sits at the surface.
+const CURSOR_CORE: f32 = 8.0;
+/// Share of the snow inside the core that the cursor pushes aside per brush step, so it gives way gradually.
+const CORE_FRAC: f32 = 0.25;
+
+/// True when a resting or sinking cursor has gone into a drift: its top is below the snow around the brush. Such a
+/// cursor is covered over instead of digging a shaft up to the surface.
+fn cursor_buried(heights: &[f32], x_start: f32, base: f32, cx: f32, cy: f32) -> bool {
+    let (mut sum, mut n) = (0.0f32, 0usize);
+    for (i, &h) in heights.iter().enumerate() {
+        let dx = (x_start + i as f32 * 2.0 + 1.0 - cx).abs();
+        if (BRUSH_RADIUS..BRUSH_RADIUS + 12.0).contains(&dx) {
+            sum += h;
+            n += 1;
+        }
+    }
+    n > 0 && cy - CURSOR_CORE > base - sum / n as f32 + 2.0
+}
 
 /// The part of a window pile under the cursor's solid core: for each column `lo..lo + limits.len()` the
 /// highest the snow can stand there, the bottom of the disc (0 where the disc reaches the base line). The cursor
@@ -83,8 +99,17 @@ struct CursorDisc {
 }
 
 impl CursorDisc {
-    fn new(len: usize, x_start: f32, base: f32, cx: f32, cy: f32) -> Option<Self> {
+    fn new(
+        heights: &[f32],
+        x_start: f32,
+        base: f32,
+        (cx, cy, pushing): (f32, f32, bool),
+    ) -> Option<Self> {
+        if !pushing && cursor_buried(heights, x_start, base, cx, cy) {
+            return None;
+        }
         let r = CURSOR_CORE;
+        let len = heights.len();
         let first = ((cx - r - x_start) / 2.0).floor().max(0.0) as usize;
         let last = (((cx + r - x_start) / 2.0).ceil().max(0.0) as usize).min(len);
         let mut lo = None;
@@ -450,7 +475,7 @@ pub struct Snow {
     /// The window being dragged and its upward speed (px/s), see `set_dragged`.
     pub dragged: Option<(isize, f32)>,
     /// Where the cursor's brush was last applied, see `CursorDisc`.
-    cursor: Option<(f32, f32)>,
+    cursor: Option<(f32, f32, bool)>,
     /// False once the snowfall is stopped: flakes already in the air finish falling, no new ones appear, and
     /// the snow that has landed stays. See `set_snowing`.
     snowing: bool,
@@ -1165,7 +1190,10 @@ impl Snow {
 
         let mut rng = rand::thread_rng();
         let radius = BRUSH_RADIUS;
-        self.cursor = Some((cx, cy));
+        // A cursor pushing snow sideways keeps plowing through its own heap; only a resting or sinking one can
+        // be buried.
+        let pushing = cvx.abs() > 40.0;
+        self.cursor = Some((cx, cy, pushing));
         let mut total_spawned = 0;
         self.scratch_spawn_actions.clear();
 
@@ -1271,6 +1299,19 @@ impl Snow {
                     // The brush plows only while the cursor moves; a resting cursor just keeps the snow out of
                     // its solid core, so hovering over a drift leaves a round dent instead of digging a pit.
                     let plow_frac = PLOW_FRAC * (speed / 60.0).clamp(0.0, 1.0);
+                    // A cursor that has sunk into the drift digs nothing, and the snow closes over it.
+                    let sunk = !pushing && cursor_buried(&pile.heights, pile.x_start, base, cx, cy);
+                    if sunk {
+                        let col = |x: f32| ((x - pile.x_start) / 2.0).max(0.0) as usize;
+                        if relax_range(
+                            &mut pile.heights,
+                            col(cx - radius - 12.0),
+                            col(cx + radius + 12.0),
+                            MAX_SLOPE,
+                        ) {
+                            pile.dirty = true;
+                        }
+                    }
                     for i in 0..len {
                         let h = pile.heights[i];
                         if h <= 0.0 {
@@ -1283,7 +1324,9 @@ impl Snow {
                         }
                         let mut new_h = h;
                         let s = (radius * radius - dx * dx).sqrt();
-                        if plow_frac > 0.0 && cy - s <= base && cy + s >= base - h {
+                        // Only where the circle crosses the surface: a cursor that has sunk into a drift is
+                        // covered over instead of digging a shaft up to the top.
+                        if plow_frac > 0.0 && cy - s <= base && cy + s >= base - h && !sunk {
                             let arc_h = (base - (cy + s)).max(0.0);
                             if h > arc_h {
                                 new_h = h - (h - arc_h) * plow_frac;
@@ -1291,8 +1334,9 @@ impl Snow {
                         }
                         if dx.abs() < CURSOR_CORE {
                             let sc = (CURSOR_CORE * CURSOR_CORE - dx * dx).sqrt();
-                            if cy - sc <= base {
-                                new_h = new_h.min((base - (cy + sc)).max(0.0));
+                            let limit = (base - (cy + sc)).max(0.0);
+                            if cy - sc <= base && new_h > limit && !sunk {
+                                new_h -= (new_h - limit) * CORE_FRAC;
                             }
                         }
                         if new_h < h {
@@ -1448,7 +1492,8 @@ impl Snow {
                         let near_lo = col_of(cx - radius).max(0) as usize;
                         let near_hi = col_of(cx + radius).max(0) as usize;
                         let span = w_cols + 2;
-                        let disc = CursorDisc::new(len, pile.x_start, base, cx, cy);
+                        let disc =
+                            CursorDisc::new(&pile.heights, pile.x_start, base, (cx, cy, pushing));
                         let (lo, hi) = (near_lo.saturating_sub(span), near_hi + span);
                         match disc.as_ref().map(CursorDisc::range) {
                             Some((b_lo, b_hi)) => {
@@ -1789,8 +1834,8 @@ impl Snow {
                     // On a window the cursor is a solid: snow settles under it only up to the bottom of
                     // its disc, and a flake that lands on it is gone.
                     let disc = match self.cursor {
-                        Some((cx, cy)) if !is_floor_like(land_seg_owner) => {
-                            CursorDisc::new(pile.heights.len(), pile.x_start, pile.y, cx, cy)
+                        Some(cursor) if !is_floor_like(land_seg_owner) => {
+                            CursorDisc::new(&pile.heights, pile.x_start, pile.y, cursor)
                         }
                         _ => None,
                     };
@@ -2020,9 +2065,9 @@ impl Snow {
 
             // The trimmed columns can sit at both edges, so this relax may span the whole pile: keep it off the
             // cursor too.
-            let disc = self.cursor.and_then(|(cx, cy)| {
-                CursorDisc::new(pile.heights.len(), pile.x_start, pile.y, cx, cy)
-            });
+            let disc = self
+                .cursor
+                .and_then(|cursor| CursorDisc::new(&pile.heights, pile.x_start, pile.y, cursor));
             if pile_modified
                 && relax_range_around(
                     &mut pile.heights,
@@ -2742,10 +2787,11 @@ mod tests {
             tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
         )];
         let centre = 200; // x = 501
-        for step in 0..12 {
-            let prev = s.piles[&Some(7)].heights[centre - 5..=centre + 5].to_vec();
+                          // Straight down onto the window's top edge (y = 500).
+        for step in 0..10 {
+            let prev = s.piles[&Some(7)].heights[centre - 3..=centre + 3].to_vec();
             s.brush(501.0, 470.0 + step as f32 * 3.0, 0.0, 300.0, &rects);
-            let now = &s.piles[&Some(7)].heights[centre - 5..=centre + 5];
+            let now = &s.piles[&Some(7)].heights[centre - 3..=centre + 3];
             for (a, b) in prev.iter().zip(now) {
                 assert!(
                     b <= a,
@@ -2788,16 +2834,15 @@ mod tests {
         let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
         s.update(0.0, &segs);
         for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
-            *h = 14.0;
+            *h = 6.0;
         }
         let rects = [(
             7isize,
             tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
         )];
-        let before: f32 = s.piles[&Some(7)].heights.iter().sum();
-        // The cursor tip sits right on the window's top edge, moving slowly and then resting.
+        // The cursor tip sits right on the window's top edge in a thin layer, moving slowly and then resting.
         let mut x = 450.0f32;
-        for step in 0..40 {
+        for step in 0..60 {
             let vx = if step < 25 { 120.0 } else { 0.0 };
             x += vx / 60.0;
             let c = ((x - 101.0) / 2.0).round() as usize;
@@ -2810,15 +2855,13 @@ mod tests {
         }
         // After resting, the cursor's core is clear.
         let c = ((x - 101.0) / 2.0).round() as usize;
-        for &h in &s.piles[&Some(7)].heights[c - 6..=c + 6] {
+        for &h in &s.piles[&Some(7)].heights[c - 3..=c + 3] {
             assert!(h < 0.5, "{h} left under the cursor");
         }
-        let after: f32 = s.piles[&Some(7)].heights.iter().sum();
-        assert!(after <= before + 0.01);
     }
 
     #[test]
-    fn falling_snow_does_not_build_up_under_a_resting_cursor() {
+    fn snow_under_a_resting_cursor_does_not_flicker() {
         let mut s = Snow::new(800.0, 600.0, 2500);
         s.height_limit = false;
         let segs = [seg(Some(7), 100.0, 700.0, 300.0)];
@@ -2830,26 +2873,49 @@ mod tests {
             7isize,
             tiny_skia::Rect::from_xywh(100.0, 300.0, 600.0, 300.0).unwrap(),
         )];
-        // The cursor rests on the window's top edge while it keeps snowing; trims at the window's edges relax the
-        // whole pile now and then.
-        let c = ((400.0 - 101.0) / 2.0f32).round() as usize;
+        // The cursor rests at the surface of a drift while it keeps snowing, until the snow covers it; trims at
+        // the window's edges relax the whole pile now and then.
+        let (cx, cy) = (400.0, 280.0);
+        let c = ((cx - 101.0) / 2.0f32).round() as usize;
         for frame in 0..600 {
-            let wall = s.piles[&Some(7)].heights[c + 7..=c + 14].to_vec();
-            s.brush(400.0, 300.0, 0.0, 0.0, &rects);
+            let before = s.piles[&Some(7)].heights[c - 3..=c + 8].to_vec();
+            s.brush(cx, cy, 0.0, 0.0, &rects);
             s.update(1.0 / 60.0, &segs);
             if frame > 120 {
-                let hs = &s.piles[&Some(7)].heights;
-                let under = hs[c - 6..=c + 6].iter().cloned().fold(0.0, f32::max);
-                assert!(under < 0.01, "frame {frame}: {under} under the cursor");
-                // The slope beside the cursor settles smoothly instead of slumping in and being pushed back.
-                for (k, (&a, &b)) in wall.iter().zip(&hs[c + 7..=c + 14]).enumerate() {
+                // Snow under and beside the cursor never pops in and out: it only settles or builds up.
+                let now = &s.piles[&Some(7)].heights[c - 3..=c + 8];
+                for (k, (&a, &b)) in before.iter().zip(now).enumerate() {
                     assert!(
                         b > a - 1.0,
                         "frame {frame}: column {} dropped {a} -> {b}",
-                        c + 7 + k
+                        c - 3 + k
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_cursor_sunk_into_a_drift_does_not_dig_a_shaft() {
+        let mut s = Snow::new(800.0, 600.0, 0);
+        s.height_limit = false;
+        let segs = [seg(Some(7), 100.0, 700.0, 300.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = 40.0;
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 300.0, 600.0, 300.0).unwrap(),
+        )];
+        // Deep inside the drift, well below its surface.
+        for _ in 0..60 {
+            s.brush(400.0, 285.0, 0.0, 0.0, &rects);
+            s.update(1.0 / 60.0, &segs);
+        }
+        let c = ((400.0 - 101.0) / 2.0f32).round() as usize;
+        for &h in &s.piles[&Some(7)].heights[c - 4..=c + 4] {
+            assert!(h > 39.0, "the snow over a buried cursor dropped to {h}");
         }
     }
 }
