@@ -305,6 +305,8 @@ fn main() {
             }
 
             snow.fling_owner(moving_hwnd, smoothed_vel.0, smoothed_vel.1, dt);
+            // Screen y grows downward, the hop wants the upward speed.
+            snow.set_dragged(Some((moving_hwnd, -smoothed_vel.1)));
 
             was_dragging = true;
             ease_start_time = None;
@@ -316,6 +318,7 @@ fn main() {
         } else {
             drag_samples.clear();
             unchanged_frames = 0;
+            snow.set_dragged(None);
 
             if was_dragging {
                 let speed_sq = smoothed_vel.0 * smoothed_vel.0 + smoothed_vel.1 * smoothed_vel.1;
