@@ -26,10 +26,12 @@ const LATENCY_COMP: f32 = 0.0;
 #[cfg(not(windows))]
 const LATENCY_COMP: f32 = 0.025;
 /// The least time a dragged window must stay put to count as stopped; a window whose position updates less often
-/// must stay put 1.5 times its usual gap between updates.
-const DRAG_STOP_AFTER: Duration = Duration::from_millis(20);
+/// must stay put 1.2 times its usual gap between updates.
+const DRAG_STOP_AFTER: Duration = Duration::from_millis(12);
+/// Cursor speed (px/s) below which the cursor dragging a window counts as resting.
+const DRAG_CURSOR_STILL: f32 = 30.0;
 /// Time constant (s) with which a stopped window's tracked speed drops to zero.
-const DRAG_STOP_FADE: f32 = 0.008;
+const DRAG_STOP_FADE: f32 = 0.004;
 /// How often the display refresh rate is re-read in the "Auto" frame-rate mode.
 const REFRESH_RATE_RECHECK: Duration = Duration::from_secs(2);
 
@@ -277,7 +279,7 @@ fn main() {
                         .collect();
                     gaps.sort_unstable();
                     let usual = gaps.get(gaps.len() / 2).copied().unwrap_or(Duration::ZERO);
-                    let stop_after = DRAG_STOP_AFTER.max(usual.mul_f32(1.5));
+                    let stop_after = DRAG_STOP_AFTER.max(usual.mul_f32(1.2));
                     let still = drag_samples
                         .back()
                         .map_or(Duration::ZERO, |s| sample_now.duration_since(s.time));
@@ -317,6 +319,15 @@ fn main() {
                             smoothed_vel.1 = smoothed_vel.1 * (1.0 - alpha) + raw_vy * alpha;
                         }
                     }
+                }
+
+                // The cursor leads the window it drags by about a frame and is read without delay, so once it
+                // rests the window is stopping too: its speed drops away now rather than a frame or two later.
+                let cursor_still = prev_cursor_pos.is_some() && cvx.hypot(cvy) < DRAG_CURSOR_STILL;
+                if cursor_still {
+                    let fade = (-dt / DRAG_STOP_FADE).exp();
+                    smoothed_vel.0 *= fade;
+                    smoothed_vel.1 *= fade;
                 }
 
                 if let Some(win) = cached_windows.iter_mut().find(|w| w.hwnd == moving_hwnd) {
@@ -471,11 +482,18 @@ fn main() {
             }
         }
 
+        // While a window is dragged the cursor holds it by its title bar, trailing the window a little; it must
+        // not plow the snow on top as if it were swept along the edge.
+        if is_dragging {
+            snow.forget_cursor();
+        }
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
             let bx = start_x + (cx - start_x) * t;
             let by = start_y + (cy - start_y) * t;
-            snow.brush(bx, by, cvx, cvy, &win_rects);
+            if !is_dragging {
+                snow.brush(bx, by, cvx, cvy, &win_rects);
+            }
             if mouse_flakes_enabled && speed >= 20.0 {
                 snow.push_flakes(bx, by, cvx, cvy, 1.0 / steps as f32);
             }

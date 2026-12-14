@@ -2216,6 +2216,11 @@ impl Snow {
 
     /// Tells the simulation which window is being dragged and how fast it moves up (px/s, negative when moving
     /// down), or `None` when nothing is dragged. Drives the hop of the snow on that window.
+    /// The cursor is not at the snow (it holds a dragged window): nothing is held up by it until it brushes again.
+    pub fn forget_cursor(&mut self) {
+        self.cursor = None;
+    }
+
     pub fn set_dragged(&mut self, dragged: Option<(isize, f32)>) {
         self.dragged = dragged;
     }
@@ -2254,9 +2259,14 @@ impl Snow {
             // Positive while the window decelerates harder than gravity: the snow keeps going and gains speed
             // relative to the window. Once the push ends, whatever speed was gained launches the snow.
             let rel_accel = -(HOP_GRAVITY + HOP_COUPLING * surface_accel);
-            if rel_accel > 0.0 {
+            let pushed = rel_accel > 0.0;
+            if pushed {
                 pile.launch = (pile.launch + rel_accel * dt).min(HOP_MAX_SPEED);
-            } else if pile.launch > 0.0 {
+            }
+            // The snow leaves once the push is over, or at once if a hard stop already gave it all the speed it can
+            // take, rather than a step later.
+            let full = pile.launch >= HOP_MAX_SPEED;
+            if (!pushed || full) && pile.launch > 0.0 {
                 if pile.launch >= HOP_MIN_SPEED {
                     launches.push((id, pile.launch));
                 }
