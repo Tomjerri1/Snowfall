@@ -1185,6 +1185,9 @@ impl Snow {
                     }
 
                     if total_removed > 0.0 {
+                        // The heights changed even when the relax below finds nothing to even out (a thin
+                        // layer), so the drawn shape must be rebuilt now, not when the next flake lands.
+                        pile.dirty = true;
                         let speed_val = (cvx * cvx + cvy * cvy).sqrt();
                         let dir = if cvx.abs() > 40.0 {
                             cvx.signum() as i32
@@ -2296,6 +2299,25 @@ mod tests {
         s.set_snowing(true);
         s.update(0.05, &segs);
         assert_eq!(s.flakes.len(), 300);
+    }
+
+    #[test]
+    fn plowing_a_thin_layer_redraws_the_pile() {
+        let mut s = Snow::new(800.0, 600.0, 0);
+        s.set_snowing(false);
+        let segs = [seg(Some(1), 0.0, 400.0, 300.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(1)).unwrap().heights.iter_mut() {
+            *h = 2.0;
+        }
+        s.update(0.0, &segs);
+        assert!(!s.piles[&Some(1)].dirty);
+        let rects = [(
+            1isize,
+            tiny_skia::Rect::from_xywh(0.0, 300.0, 400.0, 200.0).unwrap(),
+        )];
+        s.brush(200.0, 296.0, 60.0, 0.0, &rects);
+        assert!(s.piles[&Some(1)].dirty);
     }
 
     #[test]
