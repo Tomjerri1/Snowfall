@@ -1755,6 +1755,26 @@ impl Snow {
                 if x_changed || y_changed || size_changed {
                     pile.dirty = true;
                 }
+
+                // Where another window in front now covers this one's top edge, its snow falls off: brought behind
+                // another window, a window keeps no hidden snow to show again later.
+                if !is_floor_like(*owner) {
+                    for (i, h) in pile.heights.iter_mut().enumerate() {
+                        if *h <= 0.05 {
+                            continue;
+                        }
+                        let col_x = x_start + i as f32 * 2.0 + 1.0;
+                        let shown = data
+                            .visible_intervals
+                            .iter()
+                            .any(|&(a, b)| col_x >= a && col_x <= b);
+                        if !shown {
+                            trimmed.push((col_x, y, *h));
+                            *h = 0.0;
+                            pile.dirty = true;
+                        }
+                    }
+                }
             } else {
                 self.piles.insert(
                     *owner,
@@ -2769,6 +2789,50 @@ mod tests {
             let spike = hs[i] - hs[i - 1].max(hs[i + 1]);
             assert!(spike < 4.0, "a {spike} px spike at column {i}");
         }
+    }
+
+    #[test]
+    fn snow_falls_off_where_another_window_covers_a_window() {
+        let mut s = Snow::new(1200.0, 900.0, 0);
+        let segs = [seg(Some(7), 200.0, 1000.0, 500.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = 10.0;
+        }
+        // Another window comes to the front over the right half of the top edge.
+        let covered = [Segment {
+            x1: 200.0,
+            x2: 600.0,
+            y: 500.0,
+            owner: Some(7),
+            full_left: 200.0,
+            full_right: 1000.0,
+        }];
+        s.update(0.0, &covered);
+        // (Away from the window's left edge, where the snow is trimmed anyway.)
+        let hs = &s.piles[&Some(7)].heights;
+        assert!(
+            hs[40..190].iter().all(|&h| h > 9.0),
+            "the uncovered half kept its snow"
+        );
+        assert!(
+            hs[205..].iter().all(|&h| h == 0.0),
+            "the covered half has no snow left"
+        );
+        let falling = s.flakes.iter().filter(|f| f.extra && f.x > 600.0).count();
+        assert!(
+            falling > 100,
+            "only {falling} flakes fell from the covered half"
+        );
+
+        // Brought behind a window that covers it entirely, it has nothing left on top.
+        let hidden = [Segment {
+            x1: 200.0,
+            x2: 200.0,
+            ..covered[0]
+        }];
+        s.update(0.0, &hidden);
+        assert!(s.piles[&Some(7)].heights.iter().all(|&h| h < 0.05));
     }
 
     #[test]
