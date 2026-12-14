@@ -46,7 +46,7 @@ To add a platform, implement `Backend` in a new `src/sys/<name>/` and export it 
 
 3. Physics & Accumulation:
    - Settled flakes increment column height values in discrete segment arrays.
-   - A local slope-relaxation pass simulates angle-of-repose physics, allowing drifts to slide naturally off edges.
+   - A local slope-relaxation pass simulates angle-of-repose physics, allowing drifts to slide naturally off edges. Near a window's edges the snow is cohesive (holds steeper slopes) and each end of the layer is rounded like a quarter ellipse about as wide as the layer is thick; snow pushed past it rolls off in a few arcing clumps.
    - Piles hidden behind a window (for example the dock pile under a maximized window) do not stop flakes: they keep falling down to the pile's base line.
    - Clear snow starts a directional wave front (random left or right) that turns pile columns into flying flakes. Falling flakes are swept by the same front, with a swirling motion on top of the wind. New snowfall resumes from the top once the screen is clear.
 

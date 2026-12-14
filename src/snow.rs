@@ -37,7 +37,12 @@ pub fn ground_owner(i: usize) -> Option<isize> {
 
 const MAX_SLOPE: f32 = 2.2;
 const ACCUMULATION: f32 = 1.8;
-const EDGE_ZONE: f32 = 28.0;
+/// Widest rounded end (px) a window's snow layer gets at its edges; about the layer's thickness, up to this.
+const EDGE_ROUND_MAX: f32 = 60.0;
+/// Columns from each end of a window's pile where the snow is cohesive (see `relax_range_around`).
+const EDGE_COHESION_COLS: usize = 32;
+/// How many times steeper snow holds near a window's edges than elsewhere.
+const EDGE_COHESION: f32 = 4.0;
 const PLOW_FRAC: f32 = 0.15;
 /// Cursor speed (px/s) from which plowed snow starts to fly off as flakes instead of being pushed along.
 const FLING_MIN_SPEED: f32 = 600.0;
@@ -74,11 +79,6 @@ const SCATTER_MAX_FLAKES: usize = 600;
 const THROWN_SETTLE: f32 = 7.0;
 /// How quickly (1/s) the extra velocity of other pushed snow fades.
 const DEFAULT_SETTLE: f32 = 2.5;
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 
 /// Radius (px) of the cursor's brush.
 const BRUSH_RADIUS: f32 = 12.0;
@@ -181,16 +181,19 @@ fn smooth_range(heights: &mut [f32], lo: usize, hi: usize, passes: usize) {
 }
 
 fn relax_range(heights: &mut [f32], lo: usize, hi: usize, max_slope: f32) -> bool {
-    relax_range_around(heights, lo, hi, max_slope, None)
+    relax_range_around(heights, lo, hi, max_slope, None, 0)
 }
 
 /// `relax_range` around the cursor: snow slides into the columns under it only up to the bottom of the disc.
+/// Within `edge_cols` columns of either end the snow is cohesive and holds slopes `EDGE_COHESION` times steeper,
+/// so a window's snow can end in a rounded edge instead of slumping into a straight slope.
 fn relax_range_around(
     heights: &mut [f32],
     lo: usize,
     hi: usize,
     max_slope: f32,
     disc: Option<&CursorDisc>,
+    edge_cols: usize,
 ) -> bool {
     let room = |heights: &[f32], i: usize| {
         disc.and_then(|d| d.limit(i))
@@ -209,6 +212,11 @@ fn relax_range_around(
 
     // Sweep 1: left-to-right
     for i in start..end {
+        let max_slope = if i < edge_cols || i + 1 + edge_cols >= len {
+            max_slope * EDGE_COHESION
+        } else {
+            max_slope
+        };
         let d = heights[i] - heights[i + 1];
         if d.abs() > max_slope {
             let m = (d.abs() - max_slope) * 0.5;
@@ -226,6 +234,11 @@ fn relax_range_around(
 
     // Sweep 2: right-to-left
     for i in (start..end).rev() {
+        let max_slope = if i < edge_cols || i + 1 + edge_cols >= len {
+            max_slope * EDGE_COHESION
+        } else {
+            max_slope
+        };
         let d = heights[i] - heights[i + 1];
         if d.abs() > max_slope {
             let m = (d.abs() - max_slope) * 0.5;
@@ -910,6 +923,8 @@ impl Snow {
         });
     }
 
+    /// Snow sliding off a window's edge: a few clumps roll over the rounded edge and arc down, instead of a
+    /// column of flakes dropping straight along the side.
     pub fn spawn_curtain(&mut self, edge_x: f32, y: f32, outward: f32, amount: f32) {
         // Deep snow spills off a window's edges all the time; it may use only half of the extra-flake budget,
         // so there are always flakes left for snow the cursor throws and for snow falling off a closed window.
@@ -918,21 +933,22 @@ impl Snow {
             return;
         }
         let mut rng = rand::thread_rng();
-        let count = ((amount / 1.2).round() as usize).min(6);
+        let count = ((amount / 1.6).round() as usize).min(6);
         for _ in 0..count {
-            let r = rng.gen_range(1.0..2.0);
+            let r = rng.gen_range(1.2..2.6);
             let bucket_idx = Self::get_bucket_idx(r);
             let depth = 0.8;
             let vy = 40.0 + depth * 100.0;
             let vx = 0.0;
             let alpha = 0.85;
             let sway_phase = rng.gen_range(0.0..std::f32::consts::TAU);
-            let ballistic = rng.gen_range(0.5..0.8);
+            let ballistic = rng.gen_range(0.6..0.9);
 
-            let x = edge_x + outward * rng.gen_range(0.0..4.0);
-            let curtain_y = y + rng.gen_range(0.0..6.0);
-            let bvx = outward * rng.gen_range(6.0..28.0);
-            let bvy = rng.gen_range(0.0..40.0);
+            // From the top of the rounded edge, rolling outward with a little lift.
+            let x = edge_x - outward * rng.gen_range(0.0..3.0);
+            let curtain_y = y - rng.gen_range(0.0..3.0);
+            let bvx = outward * rng.gen_range(50.0..110.0);
+            let bvy = rng.gen_range(-40.0..0.0);
 
             self.flakes.push(Flake {
                 x,
@@ -1587,6 +1603,7 @@ impl Snow {
                                 max_c + 4,
                                 2.6,
                                 disc.as_ref(),
+                                EDGE_COHESION_COLS,
                             );
                         }
                     }
@@ -1979,6 +1996,11 @@ impl Snow {
                             touched_max + 4,
                             MAX_SLOPE,
                             disc.as_ref(),
+                            if is_floor_like(land_seg_owner) {
+                                0
+                            } else {
+                                EDGE_COHESION_COLS
+                            },
                         );
                         pile.dirty = true;
                     }
@@ -2103,12 +2125,32 @@ impl Snow {
             let full_left = data.full_left;
             let full_right = data.full_right;
             let h_cap = Self::hard_cap(height_limit, *owner, pile.y);
-            let edge_zone = EDGE_ZONE * (1.0f32).max(h_cap / 16.0);
             let mut spill_flakes_count = 0;
             let mut pile_modified = false;
             let mut min_c = usize::MAX;
             let mut max_c = 0;
             let num_cols = pile.heights.len();
+            // Each end of the layer is rounded like a quarter ellipse, as wide as the layer is thick (up to
+            // EDGE_ROUND_MAX), from the snow just inside the edge down to the edge itself.
+            let inner = |from_left: bool| {
+                let n = num_cols.min(EDGE_COHESION_COLS + 2);
+                let cols = (EDGE_COHESION_COLS - 2).min(n.saturating_sub(1))..n;
+                let k = cols.len().max(1) as f32;
+                let sum: f32 = cols
+                    .map(|c| pile.heights[if from_left { c } else { num_cols - 1 - c }])
+                    .sum();
+                sum / k
+            };
+            let (left_h, right_h) = (inner(true), inner(false));
+            let round_cap = |h_in: f32, d: f32| {
+                let r = h_in.clamp(4.0, EDGE_ROUND_MAX);
+                if d >= r {
+                    f32::MAX
+                } else {
+                    let t = 1.0 - d / r;
+                    h_in * (1.0 - t * t).sqrt()
+                }
+            };
 
             for i in 0..num_cols {
                 let h = pile.heights[i];
@@ -2118,37 +2160,26 @@ impl Snow {
                 let col_x = pile.x_start + i as f32 * 2.0 + 1.0;
                 let left_dist = (col_x - full_left).abs();
                 let right_dist = (full_right - col_x).abs();
-                let d = left_dist.min(right_dist);
 
-                if d < edge_zone {
-                    let cap = h_cap * smoothstep(0.0, edge_zone, d);
-                    if h > cap {
-                        let excess = h - cap;
-                        pile.heights[i] = cap;
-                        pile_modified = true;
-                        min_c = min_c.min(i);
-                        max_c = max_c.max(i);
-
-                        if spill_flakes_count < 24 {
-                            spill_flakes_count += 1;
-                            let nearest_is_left = left_dist < right_dist;
-                            let edge_x = if nearest_is_left {
-                                full_left
-                            } else {
-                                full_right
-                            };
-                            let outward = if nearest_is_left { -1.0 } else { 1.0 };
-                            let y = pile.y - cap;
-                            self.scratch_curtain_actions
-                                .push((edge_x, y, outward, excess));
-                        }
-                    }
-                } else {
-                    if h > h_cap {
-                        pile.heights[i] = h_cap;
-                        pile_modified = true;
-                        min_c = min_c.min(i);
-                        max_c = max_c.max(i);
+                let rounded = round_cap(left_h, left_dist).min(round_cap(right_h, right_dist));
+                let cap = rounded.min(h_cap);
+                if h > cap {
+                    pile.heights[i] = cap;
+                    pile_modified = true;
+                    min_c = min_c.min(i);
+                    max_c = max_c.max(i);
+                    // Snow pushed past the rounded edge slides off it.
+                    if rounded < h_cap && spill_flakes_count < 24 {
+                        spill_flakes_count += 1;
+                        let nearest_is_left = left_dist < right_dist;
+                        let edge_x = if nearest_is_left {
+                            full_left
+                        } else {
+                            full_right
+                        };
+                        let outward = if nearest_is_left { -1.0 } else { 1.0 };
+                        self.scratch_curtain_actions
+                            .push((edge_x, pile.y - cap, outward, h - cap));
                     }
                 }
             }
@@ -2165,6 +2196,7 @@ impl Snow {
                     max_c + 4,
                     MAX_SLOPE,
                     disc.as_ref(),
+                    EDGE_COHESION_COLS,
                 )
             {
                 pile.dirty = true;
@@ -2538,14 +2570,6 @@ mod tests {
         let res = relax_range(&mut smooth, 0, 2, 2.2);
         assert!(!res);
         assert_eq!(smooth, orig);
-    }
-
-    #[test]
-    fn test_smoothstep() {
-        assert_eq!(smoothstep(0.0, 1.0, -1.0), 0.0);
-        assert_eq!(smoothstep(0.0, 1.0, 2.0), 1.0);
-        let val = smoothstep(0.0, 1.0, 0.5);
-        assert!((val - 0.5).abs() <= 0.001);
     }
 
     fn seg(owner: Option<isize>, x1: f32, x2: f32, y: f32) -> Segment {
@@ -3306,5 +3330,47 @@ mod tests {
             "the flake landed after passing below the band"
         );
         assert_eq!(s.piles[&Some(7)].heights.iter().sum::<f32>(), 0.0);
+    }
+
+    #[test]
+    fn a_window_layer_ends_in_a_rounded_edge() {
+        let mut s = Snow::new(1200.0, 900.0, 2500);
+        s.strength = 2.0;
+        let segs = [seg(Some(7), 200.0, 1000.0, 500.0)];
+        s.update(0.0, &segs);
+        for _ in 0..1200 {
+            s.update(1.0 / 60.0, &segs);
+        }
+        let hs = &s.piles[&Some(7)].heights;
+        let n = hs.len();
+        for ends in [
+            [hs[0], hs[1], hs[2], hs[3], hs[6]],
+            [hs[n - 1], hs[n - 2], hs[n - 3], hs[n - 4], hs[n - 7]],
+        ] {
+            // Convex like a ledge of snow: steep right at the edge, flattening out inward, not a straight ramp.
+            assert!(
+                ends[0] > 2.0,
+                "the layer thins out to {} at the edge",
+                ends[0]
+            );
+            assert!(
+                ends[1] - ends[0] > ends[3] - ends[2],
+                "not rounded: {ends:?}"
+            );
+            assert!(ends[4] > ends[0] * 1.8, "no shoulder: {ends:?}");
+        }
+    }
+
+    #[test]
+    fn snow_rolls_off_a_window_edge_in_an_arc() {
+        let mut s = Snow::new(1200.0, 900.0, 0);
+        s.spawn_curtain(1000.0, 480.0, 1.0, 6.0);
+        s.spawn_curtain(200.0, 480.0, -1.0, 6.0);
+        let clumps: Vec<_> = s.flakes.iter().filter(|f| f.extra).collect();
+        assert!(clumps.len() >= 4 && clumps.len() <= 12);
+        for f in &clumps {
+            let outward = if f.x > 600.0 { 1.0 } else { -1.0 };
+            assert!(f.bvx * outward >= 50.0 && f.bvy <= 0.0 && f.ballistic > 0.0);
+        }
     }
 }
