@@ -223,6 +223,7 @@ fn main() {
         }
 
         snow.target_flake_count = state.target_flakes.load(Ordering::Relaxed);
+        snow.set_snowing(!state.snowfall_stopped.load(Ordering::Relaxed));
         snow.height_limit = state.height_limit.load(Ordering::Relaxed);
         snow.strength = state.strength.load(Ordering::Relaxed) as f32 / 100.0;
 

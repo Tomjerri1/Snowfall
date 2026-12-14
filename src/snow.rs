@@ -355,6 +355,9 @@ pub struct Snow {
     pub clear_dir: f32,
     /// The window being dragged and its upward speed (px/s), see `set_dragged`.
     pub dragged: Option<(isize, f32)>,
+    /// False once the snowfall is stopped: flakes already in the air finish falling, no new ones appear, and
+    /// the snow that has landed stays. See `set_snowing`.
+    snowing: bool,
 }
 
 impl Snow {
@@ -434,6 +437,7 @@ impl Snow {
             clear_hold: false,
             clear_hold_time: 0.0,
             refill_from_top: false,
+            snowing: true,
             clear_dir: 1.0,
             dragged: None,
         }
@@ -1678,7 +1682,7 @@ impl Snow {
                     }
                 }
 
-                if flake.extra {
+                if flake.extra || !self.snowing {
                     self.scratch_remove_indices.push(i);
                 } else if !hold && alive_count <= self.target_flake_count {
                     flake.y = -flake.r;
@@ -1704,7 +1708,7 @@ impl Snow {
                 || flake.x > self.width + flake.r
                 || flake.y > self.height + flake.r
             {
-                if flake.extra {
+                if flake.extra || !self.snowing {
                     self.scratch_remove_indices.push(i);
                 } else if !hold && alive_count <= self.target_flake_count {
                     flake.y = -flake.r;
@@ -1743,7 +1747,8 @@ impl Snow {
             .iter()
             .filter(|f| !f.extra && f.fade_target > 0.0)
             .count();
-        if alive_count > self.target_flake_count {
+        // A stopped snowfall lets the flakes in the air land instead of fading them out.
+        if self.snowing && alive_count > self.target_flake_count {
             let excess = alive_count - self.target_flake_count;
             let n = ((excess as f32 * (1.0 - (-dt / 1.5).exp())).ceil() as usize).min(alive_count);
             let mut chosen = 0;
@@ -1764,7 +1769,7 @@ impl Snow {
             .iter()
             .filter(|f| !f.extra && f.fade_target > 0.0)
             .count();
-        while !hold && current_alive < self.target_flake_count {
+        while !hold && self.snowing && current_alive < self.target_flake_count {
             let depth = rng.gen_range(0.0..1.0);
             let x = rng.gen_range(0.0..self.width);
             let y = if self.refill_from_top {
@@ -1777,7 +1782,7 @@ impl Snow {
             self.flakes.push(flake);
             current_alive += 1;
         }
-        if !hold {
+        if !hold && self.snowing {
             self.refill_from_top = false;
         }
         if self.flakes.len() > 6000 {
@@ -1899,6 +1904,14 @@ impl Snow {
     /// down), or `None` when nothing is dragged. Drives the hop of the snow on that window.
     pub fn set_dragged(&mut self, dragged: Option<(isize, f32)>) {
         self.dragged = dragged;
+    }
+
+    /// Starts or stops the snowfall. When it starts again, the new flakes come in from above the screen.
+    pub fn set_snowing(&mut self, snowing: bool) {
+        if snowing && !self.snowing {
+            self.refill_from_top = true;
+        }
+        self.snowing = snowing;
     }
 
     /// Lets the snow on a window scatter when the window is jerked. In the window's frame the snow feels gravity
@@ -2251,6 +2264,38 @@ mod tests {
         assert!(s.piles.contains_key(&Some(1)));
         s.update(0.0, &[]);
         assert!(!s.piles.contains_key(&Some(1)));
+    }
+
+    #[test]
+    fn stopped_snowfall_lets_flakes_land_and_keeps_the_snow() {
+        let mut s = Snow::new(800.0, 600.0, 300);
+        let segs = [seg(Some(1), 0.0, 800.0, 300.0)];
+        for _ in 0..200 {
+            s.update(0.05, &segs);
+        }
+        s.set_snowing(false);
+        let in_air = s.flakes.len();
+        s.update(0.05, &segs);
+        // The flakes already falling are not faded out at once.
+        assert!(s.flakes.len() * 2 > in_air);
+        for _ in 0..600 {
+            s.update(0.05, &segs);
+        }
+        assert!(s.flakes.is_empty(), "{} flakes left", s.flakes.len());
+        let snow: f32 = s.piles[&Some(1)].heights.iter().sum();
+        assert!(snow > 0.0);
+        for _ in 0..100 {
+            s.update(0.05, &segs);
+        }
+        let later: f32 = s.piles[&Some(1)].heights.iter().sum();
+        assert!(
+            later >= snow * 0.99,
+            "landed snow went from {snow} to {later}"
+        );
+
+        s.set_snowing(true);
+        s.update(0.05, &segs);
+        assert_eq!(s.flakes.len(), 300);
     }
 
     #[test]

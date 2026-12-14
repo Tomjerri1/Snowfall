@@ -346,14 +346,23 @@ fn pause_btn_rect() -> RECT {
     RECT {
         left: 20,
         top: BUTTON_TOP,
-        right: 160,
+        right: 113,
+        bottom: BUTTON_TOP + 40,
+    }
+}
+
+fn stop_btn_rect() -> RECT {
+    RECT {
+        left: 123,
+        top: BUTTON_TOP,
+        right: 217,
         bottom: BUTTON_TOP + 40,
     }
 }
 
 fn clear_btn_rect() -> RECT {
     RECT {
-        left: 180,
+        left: 227,
         top: BUTTON_TOP,
         right: 320,
         bottom: BUTTON_TOP + 40,
@@ -902,6 +911,26 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 
+    // Stop / Start snowfall button
+    let is_stopped = state.snowfall_stopped.load(Ordering::Relaxed);
+    let stop_r = stop_btn_rect();
+    let s_brush = CreateSolidBrush(COLORREF(0x003A3D41));
+    let mut s_sys = stop_r;
+    FillRect(hdc, &s_sys, s_brush);
+    let _ = DeleteObject(HGDIOBJ(s_brush.0));
+    let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
+    let stop_str = if is_stopped {
+        "Start snow"
+    } else {
+        "Stop snow"
+    };
+    draw_text_str(
+        hdc,
+        stop_str,
+        &mut s_sys,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+
     // Clear snow button
     let clear_r = clear_btn_rect();
     let c_brush = CreateSolidBrush(COLORREF(0x003A3D41));
@@ -1062,6 +1091,14 @@ fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
     if x >= pr.left && x <= pr.right && y >= pr.top && y <= pr.bottom {
         let current = state.paused.load(Ordering::Relaxed);
         state.paused.store(!current, Ordering::Relaxed);
+        return true;
+    }
+
+    // Check stop snowfall button
+    let sr = stop_btn_rect();
+    if x >= sr.left && x <= sr.right && y >= sr.top && y <= sr.bottom {
+        let current = state.snowfall_stopped.load(Ordering::Relaxed);
+        state.snowfall_stopped.store(!current, Ordering::Relaxed);
         return true;
     }
 
