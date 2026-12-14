@@ -37,8 +37,8 @@ pub fn ground_owner(i: usize) -> Option<isize> {
 
 const MAX_SLOPE: f32 = 2.2;
 const ACCUMULATION: f32 = 1.8;
-/// Radius (px) of a window's rounded top corners, which the snow's bed follows down at its ends: Windows 11's 8 px
-/// at 125% scaling, so the snow covers the corner at common scales.
+/// Radius (px) of a window's rounded top corners, which the snow's bed follows down at its ends, until the backend
+/// tells the actual one (see `Snow::set_corner_radius`): Windows 11's 8 px at 125% scaling.
 const CORNER_RADIUS: f32 = 10.0;
 /// Superellipse exponent of those corners (2 is a circular arc).
 const CORNER_EXPONENT: f32 = 2.0;
@@ -190,18 +190,18 @@ fn relax_range(heights: &mut [f32], lo: usize, hi: usize, max_slope: f32) -> boo
 }
 
 /// How far (px) the bed under each of `len` 2 px columns of a window's snow drops below the window's top edge: zero
-/// along the edge, following the rounded corners down at both ends.
-fn corner_bed(len: usize) -> Vec<f32> {
+/// along the edge, following rounded corners of `radius` down at both ends.
+fn corner_bed(len: usize, radius: f32) -> Vec<f32> {
     let span = len as f32 * 2.0;
     (0..len)
         .map(|i| {
             let x = i as f32 * 2.0 + 1.0;
             let inset = x.min(span - x);
-            if inset >= CORNER_RADIUS {
+            if inset >= radius {
                 return 0.0;
             }
-            let u = 1.0 - inset / CORNER_RADIUS;
-            CORNER_RADIUS
+            let u = 1.0 - inset / radius;
+            radius
                 * (1.0
                     - (1.0 - u.powf(CORNER_EXPONENT))
                         .max(0.0)
@@ -336,6 +336,8 @@ pub struct Pile {
     pub bed: Vec<f32>,
     /// Snow that slid off the left and right ends and has not dropped off as lumps yet.
     pub spill: [f32; 2],
+    /// Radius of the window's rounded corners the bed follows.
+    pub corner: f32,
 }
 
 impl Pile {
@@ -432,8 +434,8 @@ impl Pile {
             // At a window's own end the snow comes down the side all the way to the bottom of the rounded corner,
             // so no sliver of the corner shows between them.
             let corner = |at_end: bool, idx: usize| {
-                if at_end && !self.bed.is_empty() {
-                    self.y + CORNER_RADIUS
+                if at_end && !self.bed.is_empty() && self.corner > 0.0 {
+                    self.y + self.corner
                 } else {
                     bed_y(idx)
                 }
@@ -549,6 +551,8 @@ pub struct Snow {
     pub dragged: Option<(isize, f32)>,
     /// Where the cursor's brush was last applied, see `CursorDisc`.
     cursor: Option<(f32, f32, bool)>,
+    /// Radius of windows' rounded corners, see `set_corner_radius`.
+    corner_radius: f32,
     /// False once the snowfall is stopped: flakes already in the air finish falling, no new ones appear, and
     /// the snow that has landed stays. See `set_snowing`.
     snowing: bool,
@@ -635,6 +639,7 @@ impl Snow {
             clear_dir: 1.0,
             dragged: None,
             cursor: None,
+            corner_radius: CORNER_RADIUS,
         }
     }
 
@@ -1741,7 +1746,8 @@ impl Snow {
                     }
                     pile.heights = new_heights;
                     if !is_floor_like(*owner) {
-                        pile.bed = corner_bed(num_cols);
+                        pile.bed = corner_bed(num_cols, self.corner_radius);
+                        pile.corner = self.corner_radius;
                     }
                     pile.dirty = true;
                 }
@@ -1767,9 +1773,10 @@ impl Snow {
                         bed: if is_floor_like(*owner) {
                             Vec::new()
                         } else {
-                            corner_bed(num_cols)
+                            corner_bed(num_cols, self.corner_radius)
                         },
                         spill: [0.0; 2],
+                        corner: self.corner_radius,
                     },
                 );
             }
@@ -2301,6 +2308,22 @@ impl Snow {
 
     /// Tells the simulation which window is being dragged and how fast it moves up (px/s, negative when moving
     /// down), or `None` when nothing is dragged. Drives the hop of the snow on that window.
+    /// Sets the radius of windows' rounded top corners (0 for square ones), as the display scale has it. The snow
+    /// on every window lies down corners that size.
+    pub fn set_corner_radius(&mut self, radius: f32) {
+        if (radius - self.corner_radius).abs() < 0.01 {
+            return;
+        }
+        self.corner_radius = radius;
+        for (owner, pile) in &mut self.piles {
+            if !is_floor_like(*owner) {
+                pile.bed = corner_bed(pile.heights.len(), radius);
+                pile.corner = radius;
+                pile.dirty = true;
+            }
+        }
+    }
+
     pub fn set_dragged(&mut self, dragged: Option<(isize, f32)>) {
         self.dragged = dragged;
     }
@@ -3551,5 +3574,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_corner_radius_follows_the_display_scale() {
+        let mut s = Snow::new(1200.0, 900.0, 0);
+        let segs = [seg(Some(7), 200.0, 1000.0, 500.0)];
+        s.update(0.0, &segs);
+        // Square corners (Windows 10): a flat bed.
+        s.set_corner_radius(0.0);
+        assert!(s.piles[&Some(7)].bed.iter().all(|&d| d == 0.0));
+        // 150% scaling: 12 px corners, deeper than at 125%.
+        s.set_corner_radius(12.0);
+        let deep = s.piles[&Some(7)].bed[0];
+        s.set_corner_radius(10.0);
+        let shallow = s.piles[&Some(7)].bed[0];
+        assert!(deep > shallow && shallow > 0.0);
+        // A window that appears later gets the current radius too.
+        s.set_corner_radius(12.0);
+        let later = [
+            seg(Some(7), 200.0, 1000.0, 500.0),
+            seg(Some(8), 100.0, 300.0, 200.0),
+        ];
+        s.update(0.0, &later);
+        assert_eq!(s.piles[&Some(8)].bed[0], deep);
     }
 }

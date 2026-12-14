@@ -101,6 +101,7 @@ fn main() {
         },
     );
 
+    snow.set_corner_radius(backend.corner_radius());
     snow.update(0.0, &cached_segments);
     snow.seed_initial_piles();
 
@@ -612,8 +613,12 @@ fn main() {
 
         let target_fps = state.target_fps.load(Ordering::Relaxed);
         let follow_display = target_fps == app::FPS_AUTO;
-        if follow_display && refresh_checked.elapsed() >= REFRESH_RATE_RECHECK {
-            refresh_hz = backend.refresh_rate();
+        if refresh_checked.elapsed() >= REFRESH_RATE_RECHECK {
+            if follow_display {
+                refresh_hz = backend.refresh_rate();
+            }
+            // The display scale, and with it the windows' corner radius, may change while running.
+            snow.set_corner_radius(backend.corner_radius());
             refresh_checked = Instant::now();
         }
 

@@ -92,4 +92,9 @@ pub trait Backend: Sized {
     }
     /// Human-readable list of all windows and why each one was accepted or rejected (`--dump`).
     fn dump_windows(&self) -> String;
+    /// Radius of the windows' rounded top corners in overlay pixels, at the current display scale; 0 where the
+    /// system draws square corners or the radius is unknown. Snow on a window lies down its corners.
+    fn corner_radius(&self) -> f32 {
+        0.0
+    }
 }
