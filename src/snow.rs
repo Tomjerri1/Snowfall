@@ -41,6 +41,9 @@ const EDGE_ZONE: f32 = 28.0;
 const PLOW_FRAC: f32 = 0.15;
 /// Cursor speed (px/s) from which plowed snow starts to fly off as flakes instead of being pushed along.
 const FLING_MIN_SPEED: f32 = 600.0;
+/// Cursor speed (px/s) from which snow that does not fit on the plowed heap is tossed off as flakes; below it the
+/// heap only packs it.
+const TOSS_MIN_SPEED: f32 = 300.0;
 /// Most flakes one brush step throws.
 const MAX_THROWN_PER_STEP: usize = 80;
 /// Snow (height units) that one thrown flake carries.
@@ -838,8 +841,10 @@ impl Snow {
                 spawns.push((x, base_y - rng.gen_range(0.0..h)));
             }
         }
+        // A window going away is a one-off: its snow may briefly take the air past the usual cap, so a deep layer
+        // falls as a whole instead of vanishing.
         let extra = flakes.iter().filter(|f| f.extra).count();
-        let room = MAX_EXTRA_FLAKES.saturating_sub(extra);
+        let room = (MAX_EXTRA_FLAKES * 2).saturating_sub(extra);
         if spawns.len() > room {
             // A random subset keeps the flakes spread over the whole width.
             spawns.shuffle(rng);
@@ -906,12 +911,14 @@ impl Snow {
     }
 
     pub fn spawn_curtain(&mut self, edge_x: f32, y: f32, outward: f32, amount: f32) {
+        // Deep snow spills off a window's edges all the time; it may use only half of the extra-flake budget,
+        // so there are always flakes left for snow the cursor throws and for snow falling off a closed window.
         let extra_count = self.flakes.iter().filter(|f| f.extra).count();
-        if extra_count >= MAX_EXTRA_FLAKES {
+        if extra_count >= MAX_EXTRA_FLAKES / 2 {
             return;
         }
         let mut rng = rand::thread_rng();
-        let count = ((amount / 0.8).round() as usize).min(12);
+        let count = ((amount / 1.2).round() as usize).min(6);
         for _ in 0..count {
             let r = rng.gen_range(1.0..2.0);
             let bucket_idx = Self::get_bucket_idx(r);
@@ -989,10 +996,10 @@ impl Snow {
         }
 
         let len = pile_heights.len() as isize;
-        // A fast stroke throws the snow that does not fit on a heap column while there are flakes left for it;
-        // otherwise it fills the other heap columns that still have room. Either way the snow further ahead keeps its shape until the heap
-        // reaches it.
-        let throws = speed >= FLING_MIN_SPEED;
+        // A brisk stroke tosses the snow that does not fit on a heap column while there are flakes left for it;
+        // otherwise it fills the other heap columns that still have room, and only on a slow stroke is the rest
+        // packed away. Either way the snow further ahead keeps its shape until the heap reaches it.
+        let throws = speed >= TOSS_MIN_SPEED;
         // The cap falls off ahead of the plow, so the heap is a mound sloping away from the cursor.
         let col_cap = |k: usize| {
             let ahead = k as f32 / w_cols as f32;
@@ -2677,9 +2684,12 @@ mod tests {
     #[test]
     fn released_snow_falls_along_the_whole_width() {
         let mut s = Snow::new(1600.0, 600.0, 0);
-        // Fill the extra-flake budget almost up, as busy moments do.
-        for _ in 0..1300 {
-            s.spawn_thrown(10.0, 10.0, 0.0, 0.0, 0);
+        // Fill the budget a closing window may use almost up, as busy moments do.
+        let mut rng = rand::thread_rng();
+        for _ in 0..MAX_EXTRA_FLAKES * 2 - 200 {
+            let mut flake = Snow::near_flake(&mut rng, 10.0, 10.0);
+            flake.extra = true;
+            s.flakes.push(flake);
         }
         let columns: Vec<_> = (0..700)
             .map(|i| (i as f32 * 2.0 + 1.0, 300.0, 3.0))
@@ -3150,6 +3160,35 @@ mod tests {
         assert!(
             along > 150.0 && up > along * 0.6,
             "thrown at ({along}, -{up})"
+        );
+    }
+
+    #[test]
+    fn deep_snow_falls_off_a_window_that_goes_away() {
+        let mut s = Snow::new(1920.0, 1080.0, 3000);
+        s.height_limit = false;
+        s.strength = 2.0;
+        let segs = [seg(Some(7), 300.0, 1500.0, 500.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = 45.0;
+        }
+        // Heavy snowfall keeps spilling off the deep layer's edges.
+        for _ in 0..600 {
+            s.update(1.0 / 60.0, &segs);
+        }
+        let in_air = s.flakes.iter().filter(|f| f.extra).count();
+        assert!(
+            in_air <= MAX_EXTRA_FLAKES / 2 + 10,
+            "{in_air} spilled flakes in the air"
+        );
+        let before = s.flakes.len();
+        s.release_owner(7);
+        // About one flake per 1.2 px of depth, at most two per column: 600 columns of 45 px.
+        let released = s.flakes.len() - before;
+        assert!(
+            released >= 1100,
+            "only {released} flakes fell off the window"
         );
     }
 }
