@@ -980,7 +980,7 @@ impl Snow {
         speed: f32,
         dir: i32,
         pile_x_start: f32,
-    ) {
+    ) -> f32 {
         let mut rng = rand::thread_rng();
         let mut sum_weights = 0.0f32;
         let mut weights = vec![0.0f32; w_cols];
@@ -1026,7 +1026,10 @@ impl Snow {
             if let Some(d) = diag {
                 d.berm_mass += kept;
             }
-            if amt > kept && throws && *total_spawned < max_spawn {
+            // One flake per overflowing column is tossed; what it does not carry goes to the other heap columns
+            // below rather than vanishing. More flakes would land back on the heap and build it up.
+            let mut overflow = amt - kept;
+            if throws && overflow > 0.0 && *total_spawned < max_spawn {
                 let col_x = pile_x_start + idx as f32 * 2.0 + 1.0;
                 let surface_y = base_y - pile_heights[idx];
                 // Thrown like the snow the brush flings: along the stroke and up at an angle.
@@ -1042,16 +1045,16 @@ impl Snow {
                     .clamp(-700.0, 0.0);
                 scratch_spawn_actions.push((col_x, surface_y, bvx, bvy, skip_owner));
                 *total_spawned += 1;
-            } else if amt > kept {
-                spare += amt - kept;
+                overflow -= SNOW_PER_THROWN_FLAKE;
             }
+            spare += overflow.max(0.0);
             *min_c_ref = (*min_c_ref).min(idx);
             *max_c_ref = (*max_c_ref).max(idx);
         }
 
-        // On a slow stroke the overflow fills heap columns that still have room. Once the whole heap is at its
-        // cap the rest is packed away on purpose: storing it would either raise the heap without bound or spread
-        // it ahead and flatten the snow there.
+        // The overflow fills heap columns that still have room. Whatever is left over is returned: a slow stroke
+        // packs it away on purpose (storing it would raise the heap without bound or spread it ahead and flatten
+        // the snow there), a brisk one puts it back where it came from.
         for k in 0..w_cols {
             if spare <= 0.0 {
                 break;
@@ -1068,6 +1071,7 @@ impl Snow {
                 d.berm_mass += add;
             }
         }
+        spare.max(0.0)
     }
 
     pub fn fling_owner(&mut self, owner: isize, wvx: f32, wvy: f32, dt: f32) {
@@ -1462,9 +1466,10 @@ impl Snow {
                         let col_of = |x: f32| ((x - pile.x_start - 1.0) / 2.0).round() as isize;
 
                         let mut diag_ref = self.brush_diag.take();
+                        let mut leftover = 0.0f32;
                         if dir != 0 {
                             let start_c = col_of(cx + (dir as f32) * (radius + 2.0));
-                            Self::distribute_berm(
+                            leftover += Self::distribute_berm(
                                 remaining_part,
                                 start_c,
                                 dir as isize,
@@ -1491,7 +1496,7 @@ impl Snow {
                             // Both heaps start outside the brush: snow put under the cursor would be swept up again
                             // on the next step and flash in and out.
                             let half_rem = remaining_part * 0.5;
-                            Self::distribute_berm(
+                            leftover += Self::distribute_berm(
                                 half_rem,
                                 col_of(cx + radius + 2.0),
                                 1,
@@ -1514,7 +1519,7 @@ impl Snow {
                                 dir,
                                 pile.x_start,
                             );
-                            Self::distribute_berm(
+                            leftover += Self::distribute_berm(
                                 half_rem,
                                 col_of(cx - radius - 2.0),
                                 -1,
@@ -1540,15 +1545,31 @@ impl Snow {
                         }
                         self.brush_diag = diag_ref;
 
-                        // Rounds the crest of the heap and the rims of the trench, without touching the snow
-                        // further away. Neither this nor the relax below moves snow across the cursor, which holds
-                        // up the walls beside it; otherwise snow slides back under the cursor and flickers.
-                        let near_lo = col_of(cx - radius).max(0) as usize;
-                        let near_hi = col_of(cx + radius).max(0) as usize;
-                        let span = w_cols + 2;
+                        // A brisk stroke that found neither flakes nor heap room for some snow puts it back on
+                        // the plowed columns outside the cursor's core instead of losing it.
+                        if leftover > 0.0 && speed_val >= TOSS_MIN_SPEED {
+                            let back: Vec<usize> = touched_points
+                                .iter()
+                                .filter(|&&(_, _, dx)| dx.abs() >= CURSOR_CORE)
+                                .map(|&(x, _, _)| col_of(x).clamp(0, len as isize - 1) as usize)
+                                .collect();
+                            // Never above the heap's cap, so this cannot build a tower either.
+                            if !back.is_empty() {
+                                let share = leftover / back.len() as f32;
+                                for i in back {
+                                    let h = pile.heights[i];
+                                    pile.heights[i] = h.max((h + share).min(plow_cap));
+                                }
+                            }
+                        }
+
+                        // Rounds the crest of the heap and the rims of the trench the stroke touched, without
+                        // touching the snow further away. Neither this nor the relax below moves snow across the
+                        // cursor, which holds up the walls beside it; otherwise snow slides back under the cursor
+                        // and flickers.
                         let disc =
                             CursorDisc::new(&pile.heights, pile.x_start, base, (cx, cy, pushing));
-                        let (lo, hi) = (near_lo.saturating_sub(span), near_hi + span);
+                        let (lo, hi) = (min_c, max_c);
                         match disc.as_ref().map(CursorDisc::range) {
                             Some((b_lo, b_hi)) => {
                                 if b_lo > 0 {
@@ -1825,11 +1846,12 @@ impl Snow {
                     + (flake.x * 0.008 - wind_time * 6.0 * dir_now).sin() * 300.0)
                     * clear_gust;
             }
+            let prev_x = flake.x;
+            let prev_y = flake.y;
             flake.x +=
                 (flake.vx * strength + (effective_wind + sway) * strength + flake.bvx + swirl_x)
                     * dt;
             flake.skip_for -= dt;
-            let prev_y = flake.y;
             flake.y += (flake.vy * strength + flake.bvy + swirl_y) * dt;
 
             if flake.extra && flake.ballistic > 0.0 {
@@ -1880,8 +1902,12 @@ impl Snow {
                                         land_limit = seg.y + 24.0;
                                     }
                                 }
-                                // Also a fast flake that crossed the landing band within one frame.
-                                if flake.y >= surface_y && prev_y.min(flake.y) <= land_limit {
+                                // Also a fast flake that crossed the landing band within one frame, as long as it
+                                // was over the window when it did.
+                                let in_band = flake.y <= land_limit;
+                                let swept =
+                                    prev_y <= land_limit && prev_x >= seg.x1 && prev_x <= seg.x2;
+                                if flake.y >= surface_y && (in_band || swept) {
                                     landed = true;
                                     land_seg_owner = seg.owner;
                                     break;
@@ -3040,6 +3066,8 @@ mod tests {
     #[test]
     fn snow_flicked_up_lands_back_on_the_window() {
         let mut s = Snow::new(1600.0, 900.0, 0);
+        // No height limit, so the snow can grow when the flakes land back.
+        s.height_limit = false;
         let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
         s.update(0.0, &segs);
         for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
@@ -3052,24 +3080,35 @@ mod tests {
         for k in 0..8 {
             s.brush(600.0, 505.0 - 25.0 * k as f32 / 8.0, 0.0, -1500.0, &rects);
         }
-        let thrown = s.flakes.iter().filter(|f| f.extra).count();
+        let near = |f: &Flake| f.extra && (300.0..900.0).contains(&f.x);
+        let thrown = s.flakes.iter().filter(|f| near(f)).count();
         assert!(thrown >= 10);
+        // The snow around the flick, right after it left.
+        let mass = |s: &Snow| s.piles[&Some(7)].heights[100..400].iter().sum::<f32>();
+        let after_flick = mass(&s);
         let mut lowest = 0.0f32;
-        for _ in 0..300 {
+        for frame in 0..300 {
             s.window_rects = rects.to_vec();
             s.update(1.0 / 60.0, &segs);
+            if frame < 12 {
+                // Still flying while it ignores its own window.
+                assert_eq!(s.flakes.iter().filter(|f| near(f)).count(), thrown);
+            }
             // Snow sliding off the window's far edges falls past them; only the flicked snow counts here.
-            for f in s
-                .flakes
-                .iter()
-                .filter(|f| f.extra && (300.0..900.0).contains(&f.x))
-            {
+            for f in s.flakes.iter().filter(|f| near(f)) {
                 lowest = lowest.max(f.y);
             }
         }
+        assert_eq!(s.flakes.iter().filter(|f| near(f)).count(), 0);
         assert!(
             lowest < 515.0,
             "thrown snow fell past the window's top edge to y = {lowest}"
+        );
+        // It landed back on the window: the snow there grew by about what flew off.
+        let gained = mass(&s) - after_flick;
+        assert!(
+            gained > thrown as f32 * 0.3,
+            "only {gained} snow came back from {thrown} flakes"
         );
     }
 
@@ -3190,5 +3229,82 @@ mod tests {
             released >= 1100,
             "only {released} flakes fell off the window"
         );
+    }
+
+    #[test]
+    fn a_fast_flick_with_no_room_anywhere_keeps_the_snow() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        // A thin layer, with the columns the heap would go to already at its cap.
+        for (i, h) in s
+            .piles
+            .get_mut(&Some(7))
+            .unwrap()
+            .heights
+            .iter_mut()
+            .enumerate()
+        {
+            *h = if (206..250).contains(&i) { 24.0 } else { 6.0 };
+        }
+        for _ in 0..MAX_EXTRA_FLAKES {
+            s.spawn_brush_thrown(50.0, 50.0, 0.0, 0.0, 0);
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        let before: f32 = s.piles[&Some(7)].heights.iter().sum();
+        s.brush(500.0, 496.0, 1500.0, 0.0, &rects);
+        let after: f32 = s.piles[&Some(7)].heights.iter().sum();
+        assert!(
+            (after - before).abs() < before * 0.001,
+            "{before} -> {after}"
+        );
+    }
+
+    #[test]
+    fn a_stroke_leaves_untouched_snow_beside_it_alone() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        // A bump at x = 475, behind a cursor at x = 501 that moves right.
+        let bump = ((475.0 - 101.0) / 2.0f32).round() as usize;
+        for (i, h) in s
+            .piles
+            .get_mut(&Some(7))
+            .unwrap()
+            .heights
+            .iter_mut()
+            .enumerate()
+        {
+            *h = if i == bump { 10.0 } else { 6.0 };
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        s.brush(501.0, 496.0, 200.0, 0.0, &rects);
+        assert_eq!(s.piles[&Some(7)].heights[bump], 10.0);
+    }
+
+    #[test]
+    fn a_fast_flake_lands_only_if_it_crossed_over_the_window() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        s.strength = 0.0;
+        let segs = [seg(Some(7), 100.0, 1100.0, 300.0)];
+        s.update(0.0, &segs);
+        // In one 0.1 s step from (90, 300) to (101, 314): it reaches the window's left edge only below the
+        // landing band, so it must not land.
+        s.spawn_brush_thrown(90.0, 300.0, 110.0, 140.0, 0);
+        s.flakes[0].ballistic = 0.0;
+        s.flakes[0].settle = 0.0;
+        s.update(0.1, &segs);
+        assert_eq!(
+            s.flakes.len(),
+            1,
+            "the flake landed after passing below the band"
+        );
+        assert_eq!(s.piles[&Some(7)].heights.iter().sum::<f32>(), 0.0);
     }
 }
