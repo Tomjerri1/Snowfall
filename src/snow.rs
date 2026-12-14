@@ -1,6 +1,7 @@
 //! Snow module for flakes, piles, physics, and drawing.
 
 use crate::geometry::Segment;
+use rand::seq::SliceRandom;
 use rand::Rng;
 use std::collections::{HashMap, HashSet};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapMut, Stroke, Transform};
@@ -42,6 +43,8 @@ const CLEAR_FRONT_SPEED: f32 = 1000.0;
 const CLEAR_GUST_WIND: f32 = 1250.0;
 const CLEAR_SWIRL_SPEED: f32 = 500.0;
 const CLEAR_SWIRL_RATE: f32 = 5.0;
+/// Snow depth (px) that turns into one falling flake when a pile goes away.
+const RELEASE_SNOW_PER_FLAKE: f32 = 1.2;
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
@@ -319,6 +322,8 @@ pub struct Snow {
     pub strength: f32,
     pub brush_diag: Option<BrushDiagnostics>,
     pub window_rects: Vec<(isize, tiny_skia::Rect)>,
+    /// Paused: flakes stay where they are unless a "Clear snow" sweep blows them away.
+    pub frozen: bool,
     pub clearing: bool,
     pub clear_front: f32,
     pub clear_gust: f32,
@@ -373,33 +378,9 @@ impl Snow {
 
         for _ in 0..count {
             let depth = rng.gen_range(0.0..1.0);
-            let r = if depth < 0.5 {
-                rng.gen_range(0.8..1.5)
-            } else {
-                rng.gen_range(2.5..4.0)
-            };
-            let bucket_idx = Self::get_bucket_idx(r);
-            let vy = 40.0 + depth * 100.0;
-            let alpha = 0.3 + depth * 0.65;
-
-            flakes.push(Flake {
-                x: rng.gen_range(0.0..width),
-                y: rng.gen_range(0.0..height),
-                vx: rng.gen_range(-10.0..10.0),
-                vy,
-                bvx: 0.0,
-                bvy: 0.0,
-                r,
-                alpha,
-                sway_phase: rng.gen_range(0.0..(std::f32::consts::TAU)),
-                depth,
-                bucket_idx,
-                fade: 1.0,
-                fade_target: 1.0,
-                extra: false,
-                ballistic: 0.0,
-                skip_owner: 0,
-            });
+            let x = rng.gen_range(0.0..width);
+            let y = rng.gen_range(0.0..height);
+            flakes.push(Self::flake_at_depth(&mut rng, x, y, depth));
         }
 
         Self {
@@ -422,6 +403,7 @@ impl Snow {
             strength: 1.0,
             brush_diag: None,
             window_rects: Vec::new(),
+            frozen: false,
             clearing: false,
             clear_front: 0.0,
             clear_gust: 0.0,
@@ -430,6 +412,40 @@ impl Snow {
             refill_from_top: false,
             clear_dir: 1.0,
         }
+    }
+
+    /// A regular falling flake at `depth` (0 = far, 1 = near): size, speed and opacity all follow from the depth.
+    fn flake_at_depth(rng: &mut impl Rng, x: f32, y: f32, depth: f32) -> Flake {
+        let r = if depth < 0.5 {
+            rng.gen_range(0.8..1.5)
+        } else {
+            rng.gen_range(2.5..4.0)
+        };
+        Flake {
+            x,
+            y,
+            vx: rng.gen_range(-10.0..10.0),
+            vy: 40.0 + depth * 100.0,
+            bvx: 0.0,
+            bvy: 0.0,
+            r,
+            alpha: 0.3 + depth * 0.65,
+            sway_phase: rng.gen_range(0.0..std::f32::consts::TAU),
+            depth,
+            bucket_idx: Self::get_bucket_idx(r),
+            fade: 1.0,
+            fade_target: 1.0,
+            extra: false,
+            ballistic: 0.0,
+            skip_owner: 0,
+        }
+    }
+
+    /// A regular flake from the near half of the depth range. Snow that leaves a window pile uses it, so it looks
+    /// and falls exactly like the snow already in the air in front of the windows.
+    fn near_flake(rng: &mut impl Rng, x: f32, y: f32) -> Flake {
+        let depth = rng.gen_range(0.5..1.0);
+        Self::flake_at_depth(rng, x, y, depth)
     }
 
     pub fn enable_brushlog(&mut self, enabled: bool) {
@@ -516,6 +532,11 @@ impl Snow {
         self.clear_gust = 1.0;
         self.clear_hold = true;
         self.clear_hold_time = 0.0;
+    }
+
+    /// True while a "Clear snow" sweep is running, including its wait for the swept flakes to leave.
+    pub fn is_clearing(&self) -> bool {
+        self.clearing || self.clear_hold
     }
 
     pub fn seed_initial_piles(&mut self) {
@@ -622,46 +643,46 @@ impl Snow {
     pub fn release_owner(&mut self, owner: isize) {
         let key = Some(owner);
         if let Some(pile) = self.piles.remove(&key) {
-            let mut rng = rand::thread_rng();
-            for (i, &h) in pile.heights.iter().enumerate() {
-                if h > 0.5 {
-                    let col_x = pile.x_start + i as f32 * 2.0 + 1.0;
-                    let surface_y = pile.y - h;
-                    let count = rng.gen_range(1..=2);
-                    for _ in 0..count {
-                        let extra_count = self.flakes.iter().filter(|f| f.extra).count();
-                        if extra_count >= 1500 {
-                            break;
-                        }
-                        let depth = rng.gen_range(0.5..0.8);
-                        let r = rng.gen_range(2.0..3.5);
-                        let bucket_idx = Self::get_bucket_idx(r);
-                        let vy = rng.gen_range(80.0..110.0);
-                        let vx = rng.gen_range(-12.0..12.0);
-                        let alpha = 0.3 + depth * 0.65;
-                        self.flakes.push(Flake {
-                            x: col_x,
-                            y: rng.gen_range(surface_y..pile.y),
-                            vx,
-                            vy,
-                            bvx: 0.0,
-                            bvy: 0.0,
-                            r,
-                            alpha,
-                            sway_phase: rng.gen_range(0.0..std::f32::consts::TAU),
-                            depth,
-                            bucket_idx,
-                            fade: 1.0,
-                            fade_target: 1.0,
-                            extra: true,
-                            ballistic: 0.0,
-                            skip_owner: 0,
-                        });
-                    }
-                }
-            }
+            let columns: Vec<_> = pile
+                .heights
+                .iter()
+                .enumerate()
+                .map(|(i, &h)| (pile.x_start + i as f32 * 2.0 + 1.0, pile.y, h))
+                .collect();
+            Self::release_snow(&mut self.flakes, &columns, &mut rand::thread_rng());
         }
         self.owner_data.remove(&key);
+    }
+
+    /// Turns the snow of a pile that goes away into falling flakes. `columns` are `(x, base y, height)`. The number
+    /// of flakes per column follows the snow depth, so even a thin layer falls, and the extra-flake budget is spread
+    /// over the whole width instead of running out part of the way along it.
+    fn release_snow(flakes: &mut Vec<Flake>, columns: &[(f32, f32, f32)], rng: &mut impl Rng) {
+        let mut spawns = Vec::new();
+        for &(x, base_y, h) in columns {
+            if h <= 0.05 {
+                continue;
+            }
+            // About one flake per RELEASE_SNOW_PER_FLAKE px of depth, at most two per column; the fraction is a chance.
+            let expected = (h / RELEASE_SNOW_PER_FLAKE).min(2.0);
+            let count =
+                expected.floor() as usize + usize::from(rng.gen_bool(expected.fract() as f64));
+            for _ in 0..count {
+                spawns.push((x, base_y - rng.gen_range(0.0..h)));
+            }
+        }
+        let extra = flakes.iter().filter(|f| f.extra).count();
+        let room = 1500usize.saturating_sub(extra);
+        if spawns.len() > room {
+            // A random subset keeps the flakes spread over the whole width.
+            spawns.shuffle(rng);
+            spawns.truncate(room);
+        }
+        for (x, y) in spawns {
+            let mut flake = Self::near_flake(rng, x, y);
+            flake.extra = true;
+            flakes.push(flake);
+        }
     }
 
     pub fn spawn_thrown(&mut self, x: f32, y: f32, bvx: f32, bvy: f32, skip_owner: isize) {
@@ -1354,48 +1375,19 @@ impl Snow {
         }
         for owner in owners_to_remove {
             if let Some(pile) = self.piles.remove(&owner) {
-                for (i, &h) in pile.heights.iter().enumerate() {
-                    if h > 0.5 {
-                        let col_x = pile.x_start + i as f32 * 2.0 + 1.0;
-                        let surface_y = pile.y - h;
-                        let count = rng.gen_range(1..=2);
-                        for _ in 0..count {
-                            let extra_count = self.flakes.iter().filter(|f| f.extra).count();
-                            if extra_count >= 1500 {
-                                break;
-                            }
-                            let depth = rng.gen_range(0.5..0.8);
-                            let r = rng.gen_range(2.0..3.5);
-                            let bucket_idx = Self::get_bucket_idx(r);
-                            let vy = rng.gen_range(80.0..110.0);
-                            let vx = rng.gen_range(-12.0..12.0);
-                            let alpha = 0.3 + depth * 0.65;
-                            self.flakes.push(Flake {
-                                x: col_x,
-                                y: rng.gen_range(surface_y..pile.y),
-                                vx,
-                                vy,
-                                bvx: 0.0,
-                                bvy: 0.0,
-                                r,
-                                alpha,
-                                sway_phase: rng.gen_range(0.0..std::f32::consts::TAU),
-                                depth,
-                                bucket_idx,
-                                fade: 1.0,
-                                fade_target: 1.0,
-                                extra: true,
-                                ballistic: 0.0,
-                                skip_owner: 0,
-                            });
-                        }
-                    }
-                }
+                let columns: Vec<_> = pile
+                    .heights
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &h)| (pile.x_start + i as f32 * 2.0 + 1.0, pile.y, h))
+                    .collect();
+                Self::release_snow(&mut self.flakes, &columns, &mut rng);
             }
             self.owner_data.remove(&owner);
         }
 
         // 2. Update existing piles or create/resize in place
+        let mut trimmed = Vec::new();
         for (owner, data) in &self.owner_data {
             let num_cols = ((data.full_right - data.full_left) / 2.0).ceil().max(1.0) as usize;
             let x_start = data.full_left;
@@ -1415,40 +1407,8 @@ impl Snow {
                     for (i, &h) in old_heights.iter().enumerate() {
                         if i < num_cols {
                             new_heights[i] = h;
-                        } else if h > 0.5 {
-                            let col_x = x_start + i as f32 * 2.0 + 1.0;
-                            let surface_y = y - h;
-                            let count = rng.gen_range(1..=2);
-                            for _ in 0..count {
-                                let extra_count = self.flakes.iter().filter(|f| f.extra).count();
-                                if extra_count >= 1500 {
-                                    break;
-                                }
-                                let depth = rng.gen_range(0.5..0.8);
-                                let r = rng.gen_range(2.0..3.5);
-                                let bucket_idx = Self::get_bucket_idx(r);
-                                let vy = rng.gen_range(80.0..110.0);
-                                let vx = rng.gen_range(-12.0..12.0);
-                                let alpha = 0.3 + depth * 0.65;
-                                self.flakes.push(Flake {
-                                    x: col_x,
-                                    y: rng.gen_range(surface_y..y),
-                                    vx,
-                                    vy,
-                                    bvx: 0.0,
-                                    bvy: 0.0,
-                                    r,
-                                    alpha,
-                                    sway_phase: rng.gen_range(0.0..std::f32::consts::TAU),
-                                    depth,
-                                    bucket_idx,
-                                    fade: 1.0,
-                                    fade_target: 1.0,
-                                    extra: true,
-                                    ballistic: 0.0,
-                                    skip_owner: 0,
-                                });
-                            }
+                        } else {
+                            trimmed.push((x_start + i as f32 * 2.0 + 1.0, y, h));
                         }
                     }
                     pile.heights = new_heights;
@@ -1475,6 +1435,8 @@ impl Snow {
                 );
             }
         }
+
+        Self::release_snow(&mut self.flakes, &trimmed, &mut rng);
 
         if self.clearing {
             let dir = self.clear_dir;
@@ -1583,6 +1545,10 @@ impl Snow {
                 flake.x >= front_now
             };
             let swept = hold && (!clearing_now || passed_front);
+            if self.frozen && !swept {
+                // Paused: only the clearing gust moves snow.
+                continue;
+            }
             if swept {
                 flake.bvx += CLEAR_GUST_WIND * 2.5 * dt * dir_now;
             }
@@ -1787,36 +1753,15 @@ impl Snow {
             .count();
         while !hold && current_alive < self.target_flake_count {
             let depth = rng.gen_range(0.0..1.0);
-            let r = if depth < 0.5 {
-                rng.gen_range(0.8..1.5)
+            let x = rng.gen_range(0.0..self.width);
+            let y = if self.refill_from_top {
+                rng.gen_range((-0.4 * self.height)..0.0)
             } else {
-                rng.gen_range(2.5..4.0)
+                rng.gen_range((-0.1 * self.height)..self.height)
             };
-            let bucket_idx = Self::get_bucket_idx(r);
-            let vy = 40.0 + depth * 100.0;
-            let alpha = 0.3 + depth * 0.65;
-            self.flakes.push(Flake {
-                x: rng.gen_range(0.0..self.width),
-                y: if self.refill_from_top {
-                    rng.gen_range((-0.4 * self.height)..0.0)
-                } else {
-                    rng.gen_range((-0.1 * self.height)..self.height)
-                },
-                vx: rng.gen_range(-10.0..10.0),
-                vy,
-                bvx: 0.0,
-                bvy: 0.0,
-                r,
-                alpha,
-                sway_phase: rng.gen_range(0.0..(std::f32::consts::TAU)),
-                depth,
-                bucket_idx,
-                fade: 0.0,
-                fade_target: 1.0,
-                extra: false,
-                ballistic: 0.0,
-                skip_owner: 0,
-            });
+            let mut flake = Self::flake_at_depth(&mut rng, x, y, depth);
+            flake.fade = 0.0;
+            self.flakes.push(flake);
             current_alive += 1;
         }
         if !hold {
@@ -2226,6 +2171,32 @@ mod tests {
     }
 
     #[test]
+    fn released_snow_falls_along_the_whole_width() {
+        let mut s = Snow::new(1600.0, 600.0, 0);
+        // Fill the extra-flake budget almost up, as busy moments do.
+        for _ in 0..1300 {
+            s.spawn_thrown(10.0, 10.0, 0.0, 0.0, 0);
+        }
+        let columns: Vec<_> = (0..700)
+            .map(|i| (i as f32 * 2.0 + 1.0, 300.0, 3.0))
+            .collect();
+        let before = s.flakes.len();
+        Snow::release_snow(&mut s.flakes, &columns, &mut rand::thread_rng());
+        let released: Vec<f32> = s.flakes[before..].iter().map(|f| f.x).collect();
+        assert!(!released.is_empty() && released.len() <= 200);
+        // Flakes come from the right half too, not only from where the budget started.
+        assert!(released.iter().any(|&x| x > 1000.0));
+
+        // A thin layer still falls.
+        let thin: Vec<_> = (0..200)
+            .map(|i| (i as f32 * 2.0 + 1.0, 300.0, 0.3))
+            .collect();
+        let mut t = Snow::new(800.0, 600.0, 0);
+        Snow::release_snow(&mut t.flakes, &thin, &mut rand::thread_rng());
+        assert!(!t.flakes.is_empty());
+    }
+
+    #[test]
     fn clear() {
         let mut s = Snow::new(800.0, 600.0, 100);
         s.start_clear();
@@ -2239,5 +2210,25 @@ mod tests {
             s.update(0.05, &[]);
         }
         assert!(!s.clearing);
+    }
+
+    #[test]
+    fn frozen_flakes_stay_until_swept() {
+        let mut s = Snow::new(800.0, 600.0, 50);
+        s.frozen = true;
+        let before: Vec<(f32, f32)> = s.flakes.iter().map(|f| (f.x, f.y)).collect();
+        s.update(0.05, &[]);
+        let after: Vec<(f32, f32)> = s.flakes.iter().map(|f| (f.x, f.y)).collect();
+        assert_eq!(before, after);
+
+        // A clear sweep still moves (and finally removes) them.
+        s.start_clear();
+        for _ in 0..600 {
+            if !s.is_clearing() {
+                break;
+            }
+            s.update(0.05, &[]);
+        }
+        assert!(!s.is_clearing());
     }
 }

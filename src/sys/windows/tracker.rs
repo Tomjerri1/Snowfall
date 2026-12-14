@@ -15,12 +15,12 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     IsWindow, IsWindowVisible, CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_HIDE,
     EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GWL_EXSTYLE, OBJID_WINDOW,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GWL_EXSTYLE, GW_HWNDPREV, OBJID_WINDOW,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_TOOLWINDOW,
 };
 
@@ -167,7 +167,26 @@ unsafe fn fullscreen_active_inner() -> bool {
         return false;
     }
 
-    if !IsWindowVisible(hwnd).as_bool() {
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return false;
+    }
+
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == GetCurrentProcessId() {
+        return false;
+    }
+
+    // A closed UWP/WinUI app (e.g. Photos after leaving full screen) may keep its window as the foreground
+    // window while cloaked: it is invisible but still reports a monitor-sized rect.
+    let mut cloaked: u32 = 0;
+    let cloaked_res = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut _ as *mut c_void,
+        std::mem::size_of::<u32>() as u32,
+    );
+    if cloaked_res.is_ok() && cloaked != 0 {
         return false;
     }
 
@@ -210,6 +229,43 @@ unsafe fn fullscreen_active_inner() -> bool {
         && win_rect.top <= mi.rcMonitor.top
         && win_rect.right >= mi.rcMonitor.right
         && win_rect.bottom >= mi.rcMonitor.bottom
+}
+
+/// True if a visible window of another process sits above `overlay` in the z-order. Windows sometimes demotes the
+/// overlay out of the topmost band, for example after a WinUI app such as Photos is maximized, restored and closed;
+/// the snow then ends up behind ordinary windows.
+pub fn covered_by_other_window(overlay: HWND) -> bool {
+    unsafe {
+        let own_pid = GetCurrentProcessId();
+        let mut hwnd = overlay;
+        // The guard only protects against a z-order that changes while it is walked.
+        for _ in 0..4096 {
+            hwnd = match GetWindow(hwnd, GW_HWNDPREV) {
+                Ok(prev) if !prev.is_invalid() => prev,
+                _ => return false,
+            };
+            if !IsWindowVisible(hwnd).as_bool() {
+                continue;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == own_pid {
+                continue;
+            }
+            let mut cloaked: u32 = 0;
+            let cloaked_res = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut _ as *mut c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            if cloaked_res.is_ok() && cloaked != 0 {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
 }
 
 pub fn fullscreen_active() -> bool {

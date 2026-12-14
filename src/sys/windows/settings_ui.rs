@@ -87,6 +87,30 @@ fn place_window(hwnd: HWND) {
     }
 }
 
+/// Puts the settings window back above the overlay after the overlay was raised, if it is open.
+pub fn raise_if_visible() {
+    let hwnd_val = SETTINGS_HWND.load(Ordering::Acquire);
+    if hwnd_val == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_val as *mut std::ffi::c_void);
+    unsafe {
+        if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 /// Toggle the settings window visibility or create it if not yet created.
 pub fn toggle(state: &Arc<AppState>) {
     let hwnd_val = SETTINGS_HWND.load(Ordering::Acquire);
