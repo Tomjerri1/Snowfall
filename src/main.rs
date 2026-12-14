@@ -25,6 +25,11 @@ use sys::{Backend, PlatformBackend, ScreenBounds};
 const LATENCY_COMP: f32 = 0.0;
 #[cfg(not(windows))]
 const LATENCY_COMP: f32 = 0.025;
+/// The least time a dragged window must stay put to count as stopped; a window whose position updates less often
+/// must stay put 1.5 times its usual gap between updates.
+const DRAG_STOP_AFTER: Duration = Duration::from_millis(20);
+/// Time constant (s) with which a stopped window's tracked speed drops to zero.
+const DRAG_STOP_FADE: f32 = 0.008;
 /// How often the display refresh rate is re-read in the "Auto" frame-rate mode.
 const REFRESH_RATE_RECHECK: Duration = Duration::from_secs(2);
 
@@ -126,7 +131,6 @@ fn main() {
         y: f32,
     }
     let mut drag_samples: VecDeque<DragSample> = VecDeque::with_capacity(8);
-    let mut unchanged_frames = 0;
 
     let mut prev_cursor_pos: Option<(f32, f32)> = None;
     let mut smoothed_vel: (f32, f32) = (0.0, 0.0);
@@ -261,13 +265,28 @@ fn main() {
                 }
 
                 if !rect_changed {
-                    unchanged_frames += 1;
-                    if unchanged_frames >= 3 {
-                        smoothed_vel.0 *= 0.8;
-                        smoothed_vel.1 *= 0.8;
+                    // Once the window has not moved for longer than its own position updates take, it has
+                    // stopped: its speed drops away within a frame or two, so snow on a window that stops
+                    // rising hops at once instead of a fifth of a second later.
+                    // How often this window's position usually updates while dragged: a slow app may move it
+                    // only every few frames, which must not look like a stop.
+                    let mut gaps: Vec<Duration> = drag_samples
+                        .iter()
+                        .zip(drag_samples.iter().skip(1))
+                        .map(|(a, b)| b.time.duration_since(a.time))
+                        .collect();
+                    gaps.sort_unstable();
+                    let usual = gaps.get(gaps.len() / 2).copied().unwrap_or(Duration::ZERO);
+                    let stop_after = DRAG_STOP_AFTER.max(usual.mul_f32(1.5));
+                    let still = drag_samples
+                        .back()
+                        .map_or(Duration::ZERO, |s| sample_now.duration_since(s.time));
+                    if still >= stop_after {
+                        let fade = (-dt / DRAG_STOP_FADE).exp();
+                        smoothed_vel.0 *= fade;
+                        smoothed_vel.1 *= fade;
                     }
                 } else {
-                    unchanged_frames = 0;
                     if drag_samples.len() >= 8 {
                         drag_samples.pop_front();
                     }
@@ -324,7 +343,6 @@ fn main() {
             }
         } else {
             drag_samples.clear();
-            unchanged_frames = 0;
             snow.set_dragged(None);
 
             if was_dragging {
