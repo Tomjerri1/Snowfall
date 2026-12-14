@@ -872,9 +872,16 @@ impl Snow {
         }
 
         let len = pile_heights.len() as isize;
-        // A fast stroke throws the snow that does not fit on the heap; on a slow one it packs into the heap. Either
-        // way the snow further ahead keeps its shape until the heap reaches it.
+        // A fast stroke throws the snow that does not fit on a heap column; on a slow one it fills the other
+        // heap columns that still have room. Either way the snow further ahead keeps its shape until the heap
+        // reaches it.
         let throws = speed >= FLING_MIN_SPEED;
+        // The cap falls off ahead of the plow, so the heap is a mound sloping away from the cursor.
+        let col_cap = |k: usize| {
+            let ahead = k as f32 / w_cols as f32;
+            max_allowed * (0.6 + 0.4 * (1.0 - ahead * ahead))
+        };
+        let mut spare = 0.0f32;
         for (k, &w) in weights.iter().enumerate() {
             let amt = berm_amt * w;
             let target_col = start_c + (k as isize) * step;
@@ -889,11 +896,8 @@ impl Snow {
                 continue;
             }
             let idx = target_col as usize;
-            // The cap falls off ahead of the plow, so the heap is a mound sloping away from the cursor.
-            let ahead = k as f32 / w_cols as f32;
-            let col_cap = max_allowed * (0.6 + 0.4 * (1.0 - ahead * ahead));
             let old_h = pile_heights[idx];
-            let kept = amt.min((col_cap - old_h).max(0.0));
+            let kept = amt.min((col_cap(k) - old_h).max(0.0));
             pile_heights[idx] = old_h + kept;
             if let Some(d) = diag {
                 d.berm_mass += kept;
@@ -912,9 +916,31 @@ impl Snow {
                 let bvy = rng.gen_range(-20.0..40.0);
                 scratch_spawn_actions.push((col_x, surface_y, bvx, bvy, skip_owner));
                 *total_spawned += 1;
+            } else if amt > kept && !throws {
+                spare += amt - kept;
             }
             *min_c_ref = (*min_c_ref).min(idx);
             *max_c_ref = (*max_c_ref).max(idx);
+        }
+
+        // On a slow stroke the overflow fills heap columns that still have room. Once the whole heap is at its
+        // cap the rest is packed away on purpose: storing it would either raise the heap without bound or spread
+        // it ahead and flatten the snow there.
+        for k in 0..w_cols {
+            if spare <= 0.0 {
+                break;
+            }
+            let target_col = start_c + (k as isize) * step;
+            if target_col < 0 || target_col >= len {
+                break;
+            }
+            let idx = target_col as usize;
+            let add = spare.min((col_cap(k) - pile_heights[idx]).max(0.0));
+            pile_heights[idx] += add;
+            spare -= add;
+            if let Some(d) = diag {
+                d.berm_mass += add;
+            }
         }
     }
 
@@ -2551,5 +2577,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn slow_plow_keeps_the_snow_while_the_heap_has_room() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        s.height_limit = false;
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = 4.0;
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        let before: f32 = s.piles[&Some(7)].heights.iter().sum();
+        let mut x = 400.0f32;
+        while x < 460.0 {
+            x += 4.0;
+            s.brush(x, 496.0, 240.0, 0.0, &rects);
+        }
+        let after: f32 = s.piles[&Some(7)].heights.iter().sum();
+        assert!(
+            (after - before).abs() < before * 0.001,
+            "{before} -> {after}"
+        );
     }
 }
