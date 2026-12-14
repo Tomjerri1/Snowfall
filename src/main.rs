@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use sys::{Backend, PlatformBackend, ScreenBounds};
 
 const LATENCY_COMP: f32 = 0.025;
+/// How often the display refresh rate is re-read in the "Auto" frame-rate mode.
+const REFRESH_RATE_RECHECK: Duration = Duration::from_secs(2);
 
 /// Builds the landing segments and shifts them into overlay-local coordinates.
 fn build_local_segments(
@@ -129,6 +131,8 @@ fn main() {
     let mut last_moving_hwnd: isize = 0;
 
     let mut win_rects: Vec<(isize, tiny_skia::Rect)> = Vec::new();
+    let mut refresh_hz = backend.refresh_rate();
+    let mut refresh_checked = Instant::now();
 
     let mut last_saved_snapshot = config::snapshot(&state);
     let mut last_settings_check = Instant::now();
@@ -173,7 +177,8 @@ fn main() {
         }
         backend.set_overlay_visible(true);
 
-        if state.paused.load(Ordering::Relaxed) {
+        // "Clear snow" still runs while paused: the simulation keeps going until the sweep is over.
+        if state.paused.load(Ordering::Relaxed) && !snow.is_clearing() {
             std::thread::sleep(Duration::from_millis(150));
             last_time = Instant::now();
             prev_cursor_pos = None;
@@ -483,6 +488,7 @@ fn main() {
         };
         snow.window_rects.clear();
         snow.window_rects.extend_from_slice(&win_rects);
+        snow.frozen = state.paused.load(Ordering::Relaxed);
         snow.update(dt.min(0.1), &cached_segments);
         let update_duration = update_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
 
@@ -597,15 +603,25 @@ fn main() {
             }
         }
 
-        if is_dragging {
-            backend.wait_vsync();
+        let target_fps = state.target_fps.load(Ordering::Relaxed);
+        let follow_display = target_fps == app::FPS_AUTO;
+        if follow_display && refresh_checked.elapsed() >= REFRESH_RATE_RECHECK {
+            refresh_hz = backend.refresh_rate();
+            refresh_checked = Instant::now();
+        }
+
+        if is_dragging || follow_display {
+            // One frame per display refresh. A manual frame rate still renders drags smoothly, capped at 144 fps.
+            let synced = backend.wait_vsync();
+            let max_fps = if follow_display { refresh_hz } else { 144 };
+            let min_frame_duration = Duration::from_secs_f64(1.0 / max_fps.max(1) as f64);
             let frame_time = now.elapsed();
-            let min_frame_duration = Duration::from_secs_f64(1.0 / 144.0);
-            if frame_time < min_frame_duration {
+            // After a successful vsync wait in "Auto" the frame is already paced; sleeping more would skip refreshes.
+            let paced = synced && follow_display;
+            if !paced && frame_time < min_frame_duration {
                 std::thread::sleep(min_frame_duration - frame_time);
             }
         } else {
-            let target_fps = state.target_fps.load(Ordering::Relaxed);
             let boost = last_window_change_time.elapsed() < Duration::from_millis(500);
             let effective_fps = if boost { 60 } else { target_fps };
             let target_frame_duration = Duration::from_secs_f64(1.0 / effective_fps as f64);

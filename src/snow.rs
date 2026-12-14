@@ -344,6 +344,8 @@ pub struct Snow {
     pub strength: f32,
     pub brush_diag: Option<BrushDiagnostics>,
     pub window_rects: Vec<(isize, tiny_skia::Rect)>,
+    /// Paused: flakes stay where they are unless a "Clear snow" sweep blows them away.
+    pub frozen: bool,
     pub clearing: bool,
     pub clear_front: f32,
     pub clear_gust: f32,
@@ -425,6 +427,7 @@ impl Snow {
             strength: 1.0,
             brush_diag: None,
             window_rects: Vec::new(),
+            frozen: false,
             clearing: false,
             clear_front: 0.0,
             clear_gust: 0.0,
@@ -555,6 +558,11 @@ impl Snow {
         self.clear_gust = 1.0;
         self.clear_hold = true;
         self.clear_hold_time = 0.0;
+    }
+
+    /// True while a "Clear snow" sweep is running, including its wait for the swept flakes to leave.
+    pub fn is_clearing(&self) -> bool {
+        self.clearing || self.clear_hold
     }
 
     pub fn seed_initial_piles(&mut self) {
@@ -1549,6 +1557,10 @@ impl Snow {
                 flake.x >= front_now
             };
             let swept = hold && (!clearing_now || passed_front);
+            if self.frozen && !swept {
+                // Paused: only the clearing gust moves snow.
+                continue;
+            }
             if swept {
                 flake.bvx += CLEAR_GUST_WIND * 2.5 * dt * dir_now;
             }
@@ -2361,5 +2373,25 @@ mod tests {
             s.update(0.05, &[]);
         }
         assert!(!s.clearing);
+    }
+
+    #[test]
+    fn frozen_flakes_stay_until_swept() {
+        let mut s = Snow::new(800.0, 600.0, 50);
+        s.frozen = true;
+        let before: Vec<(f32, f32)> = s.flakes.iter().map(|f| (f.x, f.y)).collect();
+        s.update(0.05, &[]);
+        let after: Vec<(f32, f32)> = s.flakes.iter().map(|f| (f.x, f.y)).collect();
+        assert_eq!(before, after);
+
+        // A clear sweep still moves (and finally removes) them.
+        s.start_clear();
+        for _ in 0..600 {
+            if !s.is_clearing() {
+                break;
+            }
+            s.update(0.05, &[]);
+        }
+        assert!(!s.is_clearing());
     }
 }

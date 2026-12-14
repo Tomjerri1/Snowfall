@@ -2,11 +2,17 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
+/// `target_fps` value meaning "one frame per display refresh".
+pub const FPS_AUTO: usize = 0;
+/// Frame-rate choices offered in the settings, `FPS_AUTO` last.
+pub const FPS_CHOICES: [usize; 4] = [20, 30, 60, FPS_AUTO];
+
 // The update fields are only used by the Windows settings window so far.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct AppState {
     pub paused: AtomicBool,
     pub target_flakes: AtomicUsize,
+    /// Frames per second, or `FPS_AUTO` to follow the display refresh rate.
     pub target_fps: AtomicUsize,
     pub clear_requested: AtomicBool,
     pub quit: AtomicBool,
@@ -26,7 +32,7 @@ impl AppState {
         Self {
             paused: AtomicBool::new(false),
             target_flakes: AtomicUsize::new(400),
-            target_fps: AtomicUsize::new(30),
+            target_fps: AtomicUsize::new(FPS_AUTO),
             clear_requested: AtomicBool::new(false),
             quit: AtomicBool::new(false),
             opacity: AtomicUsize::new(100),
