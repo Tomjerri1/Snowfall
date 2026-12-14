@@ -911,10 +911,11 @@ impl Snow {
     }
 
     pub fn spawn_curtain(&mut self, edge_x: f32, y: f32, outward: f32, amount: f32) {
-        // Deep snow spills off a window's edges all the time; it may use only half of the extra-flake budget,
-        // so there are always flakes left for snow the cursor throws and for snow falling off a closed window.
+        // Deep snow spills off a window's edges all the time; it may use only a quarter of the extra-flake
+        // budget, so there are always flakes left for snow the cursor throws and for snow falling off a closed
+        // window.
         let extra_count = self.flakes.iter().filter(|f| f.extra).count();
-        if extra_count >= MAX_EXTRA_FLAKES / 2 {
+        if extra_count >= MAX_EXTRA_FLAKES / 4 {
             return;
         }
         let mut rng = rand::thread_rng();
@@ -3256,7 +3257,7 @@ mod tests {
         }
         let in_air = s.flakes.iter().filter(|f| f.extra).count();
         assert!(
-            in_air <= MAX_EXTRA_FLAKES / 2 + 10,
+            in_air <= MAX_EXTRA_FLAKES / 4 + 10,
             "{in_air} spilled flakes in the air"
         );
         let before = s.flakes.len();
