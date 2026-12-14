@@ -956,10 +956,11 @@ impl Snow {
     /// Snow sliding off a window's end, `amount` of it: one to six lumps drop off the edge at `y`, the surface there,
     /// barely pushed outward, and fall down along the window's side.
     pub fn spawn_curtain(&mut self, edge_x: f32, y: f32, outward: f32, amount: f32) {
-        // Deep snow spills off a window's edges all the time; it may use only half of the extra-flake budget,
-        // so there are always flakes left for snow the cursor throws and for snow falling off a closed window.
+        // Deep snow spills off a window's edges all the time; it may use only a quarter of the extra-flake
+        // budget, so there are always flakes left for snow the cursor throws and for snow falling off a closed
+        // window.
         let extra_count = self.flakes.iter().filter(|f| f.extra).count();
-        if extra_count >= MAX_EXTRA_FLAKES / 2 {
+        if extra_count >= MAX_EXTRA_FLAKES / 4 {
             return;
         }
         let mut rng = rand::thread_rng();
@@ -1355,6 +1356,8 @@ impl Snow {
                     let mut min_c = usize::MAX;
                     let mut max_c = 0;
                     let mut touched_points: Vec<(f32, f32, f32)> = Vec::new();
+                    // Snow taken off each plowed column this step, by column.
+                    let mut taken: Vec<(usize, f32)> = Vec::new();
 
                     // The berm pushed ahead of the cursor rises only a little above the snow it is made of. The
                     // cap follows the mean depth of the whole pile, which plowing never raises; a cap from the
@@ -1418,6 +1421,9 @@ impl Snow {
                             min_c = min_c.min(i);
                             max_c = max_c.max(i);
                             touched_points.push((col_x, base - new_h, dx));
+                            if dx.abs() >= CURSOR_CORE {
+                                taken.push((i, h - new_h));
+                            }
                         }
                     }
 
@@ -1579,19 +1585,15 @@ impl Snow {
                         self.brush_diag = diag_ref;
 
                         // A brisk stroke that found neither flakes nor heap room for some snow puts it back on
-                        // the plowed columns outside the cursor's core instead of losing it.
+                        // the plowed columns outside the cursor's core instead of losing it, each in proportion to
+                        // what it gave and never more, so the trench keeps its shape instead of growing spikes.
+                        // Only the little snow from under the core itself is packed away.
                         if leftover > 0.0 && speed_val >= TOSS_MIN_SPEED {
-                            let back: Vec<usize> = touched_points
-                                .iter()
-                                .filter(|&&(_, _, dx)| dx.abs() >= CURSOR_CORE)
-                                .map(|&(x, _, _)| col_of(x).clamp(0, len as isize - 1) as usize)
-                                .collect();
-                            // Never above the heap's cap, so this cannot build a tower either.
-                            if !back.is_empty() {
-                                let share = leftover / back.len() as f32;
-                                for i in back {
-                                    let h = pile.heights[i];
-                                    pile.heights[i] = h.max((h + share).min(plow_cap));
+                            let given: f32 = taken.iter().map(|&(_, t)| t).sum();
+                            if given > 0.0 {
+                                let back = (leftover / given).min(1.0);
+                                for &(i, t) in &taken {
+                                    pile.heights[i] += t * back;
                                 }
                             }
                         }
@@ -2672,6 +2674,43 @@ mod tests {
     }
 
     #[test]
+    fn a_fast_stroke_through_deep_snow_leaves_no_spikes() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        s.height_limit = false;
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = 40.0;
+        }
+        // The air is already full of thrown snow, so what the stroke knocks loose goes back to the trench.
+        for _ in 0..MAX_EXTRA_FLAKES {
+            s.spawn_brush_thrown(50.0, 50.0, 0.0, 0.0, 0);
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        let mut x = 300.0f32;
+        for _ in 0..8 {
+            let nx = x + 25.0;
+            for k in 1..=3 {
+                s.brush(x + (nx - x) * k as f32 / 3.0, 480.0, 1500.0, 0.0, &rects);
+            }
+            x = nx;
+        }
+        // The trench the stroke cut, from where it started to where the cursor is now.
+        let hs = &s.piles[&Some(7)].heights;
+        let (a, b) = (
+            ((300.0 - 101.0) / 2.0) as usize + 8,
+            ((x - 101.0) / 2.0) as usize - 8,
+        );
+        for i in a..b {
+            let spike = hs[i] - hs[i - 1].max(hs[i + 1]);
+            assert!(spike < 4.0, "a {spike} px spike at column {i}");
+        }
+    }
+
+    #[test]
     fn no_nan() {
         let mut s = Snow::new(800.0, 600.0, 100);
         let segs = [seg(Some(1), 0.0, 400.0, 300.0)];
@@ -3262,7 +3301,7 @@ mod tests {
         }
         let in_air = s.flakes.iter().filter(|f| f.extra).count();
         assert!(
-            in_air <= MAX_EXTRA_FLAKES / 2 + 10,
+            in_air <= MAX_EXTRA_FLAKES / 4 + 10,
             "{in_air} spilled flakes in the air"
         );
         let before = s.flakes.len();
@@ -3301,8 +3340,10 @@ mod tests {
         let before: f32 = s.piles[&Some(7)].heights.iter().sum();
         s.brush(500.0, 496.0, 1500.0, 0.0, &rects);
         let after: f32 = s.piles[&Some(7)].heights.iter().sum();
+        // At most the snow that stood under the cursor's core (8 columns of 6 px) is packed away.
+        let core_snow = CURSOR_CORE * 6.0;
         assert!(
-            (after - before).abs() < before * 0.001,
+            after <= before + 0.01 && before - after <= core_snow,
             "{before} -> {after}"
         );
     }
