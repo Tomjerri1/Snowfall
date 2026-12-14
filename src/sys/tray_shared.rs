@@ -16,7 +16,12 @@ pub const OPACITY: Presets = &[("25%", 25), ("50%", 50), ("75%", 75), ("100%", 1
 /// Fall speed and wind in percent (`AppState::strength`).
 pub const STRENGTH: Presets = &[("50%", 50), ("100%", 100), ("150%", 150), ("200%", 200)];
 /// Frames per second (`AppState::target_fps`).
-pub const FPS: Presets = &[("20", 20), ("30", 30), ("60", 60)];
+pub const FPS: Presets = &[
+    ("20", 20),
+    ("30", 30),
+    ("60", 60),
+    ("Auto", crate::app::FPS_AUTO),
+];
 
 /// Index of the preset whose value is closest to `current`.
 pub fn nearest(presets: Presets, current: usize) -> usize {
@@ -91,6 +96,7 @@ mod tests {
         assert_eq!(nearest(INTENSITY, 700), 2);
         assert_eq!(nearest(INTENSITY, 100_000), INTENSITY.len() - 1);
         assert_eq!(nearest(FPS, 45), 1);
+        assert_eq!(nearest(FPS, crate::app::FPS_AUTO), FPS.len() - 1);
     }
 
     #[test]

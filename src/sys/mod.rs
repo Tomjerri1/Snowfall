@@ -37,6 +37,9 @@ compile_error!("Snowfall has no platform backend for this OS yet");
 /// Opaque id of a top-level window. Positive values are real windows, negative ones are reserved for synthetic owners (see `snow::GROUND_ID`).
 pub type WindowId = isize;
 
+/// Refresh rate assumed when the platform cannot report one.
+pub const DEFAULT_REFRESH_RATE: u32 = 60;
+
 /// Virtual screen as (left, top, right, bottom) in pixels.
 pub type ScreenBounds = (i32, i32, i32, i32);
 
@@ -83,6 +86,10 @@ pub trait Backend: Sized {
     fn set_high_priority(&mut self, on: bool);
     /// Blocks until the next display refresh. Returns `false` if unsupported, so the caller should sleep instead.
     fn wait_vsync(&self) -> bool;
+    /// Refresh rate of the primary display in Hz, used to pace frames in the "Auto" frame-rate mode.
+    fn refresh_rate(&self) -> u32 {
+        DEFAULT_REFRESH_RATE
+    }
     /// Human-readable list of all windows and why each one was accepted or rejected (`--dump`).
     fn dump_windows(&self) -> String;
 }

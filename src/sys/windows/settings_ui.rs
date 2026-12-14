@@ -1,6 +1,6 @@
 //! Settings UI module for snowfall configuration window.
 
-use crate::app::AppState;
+use crate::app::{AppState, FPS_AUTO, FPS_CHOICES};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -332,16 +332,12 @@ unsafe extern "system" fn settings_wnd_proc(
 
 // Button rect helpers
 fn fps_btn_rect(fps: usize) -> RECT {
-    let idx = match fps {
-        20 => 0,
-        60 => 2,
-        _ => 1,
-    };
-    let x = 160 + (idx * 50);
+    let idx = FPS_CHOICES.iter().position(|&f| f == fps).unwrap_or(1) as i32;
+    let x = 120 + (idx * 52);
     RECT {
         left: x,
         top: FPS_TOP,
-        right: x + 45,
+        right: x + 48,
         bottom: FPS_TOP + 40,
     }
 }
@@ -849,7 +845,7 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
     let mut rc_fps = RECT {
         left: 20,
         top: FPS_TOP,
-        right: 150,
+        right: 118,
         bottom: FPS_TOP + 40,
     };
     SelectObject(hdc, HGDIOBJ(hfont_normal.0));
@@ -861,7 +857,7 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
     );
 
     let current_fps = state.target_fps.load(Ordering::Relaxed);
-    for &fps in &[20, 30, 60] {
+    for fps in FPS_CHOICES {
         let r = fps_btn_rect(fps);
         let active = current_fps == fps;
         let bg_color = if active {
@@ -879,6 +875,7 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
             20 => "20",
             30 => "30",
             60 => "60",
+            FPS_AUTO => "Auto",
             _ => "?",
         };
         draw_text_str(
@@ -1052,7 +1049,7 @@ fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
     }
 
     // Check frame rate buttons
-    for &fps in &[20, 30, 60] {
+    for fps in FPS_CHOICES {
         let r = fps_btn_rect(fps);
         if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
             state.target_fps.store(fps, Ordering::Relaxed);
