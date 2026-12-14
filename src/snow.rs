@@ -1978,11 +1978,12 @@ impl Snow {
                                     land_seg_owner = seg.owner;
                                     // Blown in from beside a window's end, below the snow's surface there, it hit
                                     // the side of the drift rather than landing on top of it.
-                                    let end_x = pile.x_start + pile.heights.len() as f32 * 2.0;
+                                    // The window's own edges: the last 2 px column may reach a pixel past the
+                                    // right one.
                                     if !pile.bed.is_empty() && prev_y > surface_y {
-                                        if prev_x < pile.x_start {
+                                        if prev_x < seg.full_left {
                                             side_hit = Some(0);
-                                        } else if prev_x > end_x {
+                                        } else if prev_x > seg.full_right {
                                             side_hit = Some(1);
                                         }
                                     }
@@ -3598,5 +3599,33 @@ mod tests {
         ];
         s.update(0.0, &later);
         assert_eq!(s.piles[&Some(8)].bed[0], deep);
+    }
+
+    #[test]
+    fn a_steady_side_wind_builds_no_wall_on_an_odd_width_window() {
+        // An odd width leaves the last column a pixel past the right edge.
+        for t in [18.8f32, 6.2] {
+            let mut s = Snow::new(1920.0, 1080.0, 2000);
+            s.height_limit = false;
+            s.strength = 2.0;
+            let segs = [seg(Some(7), 301.0, 1502.0, 500.0)];
+            s.update(0.0, &segs);
+            for frame in 0..1500 {
+                // Hold the wind steady, blowing hard to one side.
+                s.wind_time = t;
+                s.update(1.0 / 60.0, &segs);
+                if frame > 600 {
+                    let hs = &s.piles[&Some(7)].heights;
+                    let n = hs.len();
+                    for end in [0, n - 1] {
+                        assert!(
+                            hs[end] < MAX_SLOPE + 2.5,
+                            "a {} px wall at column {end}",
+                            hs[end]
+                        );
+                    }
+                }
+            }
+        }
     }
 }
