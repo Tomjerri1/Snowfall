@@ -2,7 +2,7 @@
 //! `%APPDATA%\Snowfall\settings.txt` on Windows, `~/Library/Application Support/Snowfall/settings.txt` on macOS,
 //! `$XDG_CONFIG_HOME/snowfall/settings.txt` (or `~/.config/...`) elsewhere.
 
-use crate::app::AppState;
+use crate::app::{AppState, FPS_CHOICES};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
@@ -59,7 +59,7 @@ pub fn apply_settings(state: &AppState, text: &str) {
                 .target_flakes
                 .store(v.clamp(50, 3000), Ordering::Relaxed),
             "fps" => {
-                if matches!(v, 20 | 30 | 60) {
+                if FPS_CHOICES.contains(&v) {
                     state.target_fps.store(v, Ordering::Relaxed);
                 }
             }
@@ -115,7 +115,7 @@ mod tests {
         let state = AppState::new();
         let s = format_settings(&state);
         assert!(s.contains("flakes=400"));
-        assert!(s.contains("fps=30"));
+        assert!(s.contains("fps=0"));
         assert!(s.contains("opacity=100"));
         assert!(s.contains("strength=100"));
     }
@@ -138,7 +138,14 @@ mod tests {
         apply_settings(&state, "fps=60\n");
         assert_eq!(state.target_fps.load(Ordering::Relaxed), 60);
 
+        apply_settings(&state, "fps=0\n");
+        assert_eq!(
+            state.target_fps.load(Ordering::Relaxed),
+            crate::app::FPS_AUTO
+        );
+
         let state2 = AppState::new();
+        state2.target_fps.store(30, Ordering::Relaxed);
         apply_settings(&state2, "fps=45\n");
         assert_eq!(state2.target_fps.load(Ordering::Relaxed), 30);
     }
