@@ -66,6 +66,31 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Mass-conserving 1-2-1 blur of `heights[lo..=hi]`, `passes` times. The end columns trade snow only with
+/// their neighbours inside the range, so the total stays the same and no column rises above the local maximum.
+fn smooth_range(heights: &mut [f32], lo: usize, hi: usize, passes: usize) {
+    let len = heights.len();
+    if len < 3 {
+        return;
+    }
+    let start = lo.min(len - 1);
+    let end = hi.min(len - 1);
+    if end < start + 2 {
+        return;
+    }
+    let mut buf = heights[start..=end].to_vec();
+    for _ in 0..passes {
+        let src = buf.clone();
+        let n = src.len();
+        for i in 0..n {
+            let l = if i > 0 { src[i - 1] } else { src[i] };
+            let r = if i + 1 < n { src[i + 1] } else { src[i] };
+            buf[i] = 0.25 * l + 0.5 * src[i] + 0.25 * r;
+        }
+    }
+    heights[start..=end].copy_from_slice(&buf);
+}
+
 fn relax_range(heights: &mut [f32], lo: usize, hi: usize, max_slope: f32) -> bool {
     let len = heights.len();
     if len < 2 {
@@ -850,14 +875,18 @@ impl Snow {
             let target_col = start_c + (k as isize) * step;
             if target_col >= 0 && target_col < len {
                 let idx = target_col as usize;
+                // The cap falls off ahead of the plow, so the berm is a mound sloping away from the cursor
+                // rather than a flat-topped wall.
+                let ahead = k as f32 / w_cols as f32;
+                let col_cap = max_allowed * (0.45 + 0.55 * (1.0 - ahead * ahead));
                 let old_h = pile_heights[idx];
                 let new_h = old_h + amt;
-                if new_h > max_allowed {
-                    let actual_berm = (max_allowed - old_h).max(0.0);
-                    pile_heights[idx] = max_allowed;
+                if new_h > col_cap {
+                    let actual_berm = (col_cap - old_h).max(0.0);
+                    pile_heights[idx] = old_h.max(col_cap);
                     if *total_spawned < 40 {
                         let col_x = pile_x_start + idx as f32 * 2.0 + 1.0;
-                        let surface_y = base_y - max_allowed;
+                        let surface_y = base_y - pile_heights[idx];
                         let bvx = if dir != 0 {
                             ((dir as f32) * (30.0 + 0.1 * speed)).clamp(-350.0, 350.0)
                                 + rng.gen_range(-40.0..40.0)
@@ -1304,6 +1333,11 @@ impl Snow {
                         }
                         self.brush_diag = diag_ref;
 
+                        if min_c <= max_c {
+                            // Rounds the crest of the berm and the rims of the plowed trench.
+                            smooth_range(&mut pile.heights, min_c.saturating_sub(4), max_c + 4, 2);
+                            pile.dirty = true;
+                        }
                         if min_c <= max_c
                             && relax_range(
                                 &mut pile.heights,
