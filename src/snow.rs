@@ -68,6 +68,39 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Undoes any snow that smoothing or relaxing slid back under the brush: `before` holds the heights of the
+/// columns `lo..lo + before.len()` right after the brush plowed them. Snow above those heights goes to the first
+/// column outside the brush on the side of `centre`, and that side is relaxed without spilling back in.
+fn keep_brush_clear(heights: &mut [f32], lo: usize, before: &[f32], centre: usize) {
+    let len = heights.len();
+    let hi = lo + before.len();
+    if before.is_empty() || hi > len {
+        return;
+    }
+    let (mut to_left, mut to_right) = (0.0f32, 0.0f32);
+    for (k, &b) in before.iter().enumerate() {
+        let i = lo + k;
+        if heights[i] > b {
+            let excess = heights[i] - b;
+            heights[i] = b;
+            if i < centre {
+                to_left += excess;
+            } else {
+                to_right += excess;
+            }
+        }
+    }
+    if lo > 0 {
+        let l = lo - 1;
+        heights[l] += to_left;
+        relax_range(heights, l.saturating_sub(12), l, MAX_SLOPE);
+    }
+    if hi < len {
+        heights[hi] += to_right;
+        relax_range(heights, hi, hi + 12, MAX_SLOPE);
+    }
+}
+
 /// Mass-conserving 1-2-1 blur of `heights[lo..=hi]`, `passes` times. The end columns trade snow only with
 /// their neighbours inside the range, so the total stays the same and no column rises above the local maximum.
 fn smooth_range(heights: &mut [f32], lo: usize, hi: usize, passes: usize) {
@@ -1230,6 +1263,12 @@ impl Snow {
                     }
 
                     if total_removed > 0.0 {
+                        // The plowed columns under the brush, as the brush left them.
+                        let disc_col = |x: f32| ((x - pile.x_start - 1.0) / 2.0).round() as isize;
+                        let disc_lo = disc_col(cx - radius).clamp(0, len as isize) as usize;
+                        let disc_hi = (disc_col(cx + radius) + 1).clamp(0, len as isize) as usize;
+                        let disc_before = pile.heights[disc_lo..disc_hi].to_vec();
+                        let disc_centre = disc_col(cx).clamp(0, len as isize) as usize;
                         // The heights changed even when the relax below finds nothing to even out (a thin
                         // layer), so the drawn shape must be rebuilt now, not when the next flake lands.
                         pile.dirty = true;
@@ -1389,6 +1428,9 @@ impl Snow {
                         {
                             pile.dirty = true;
                         }
+                        // Smoothing and relaxing slide snow from the trench walls back under the cursor, where
+                        // the next step sweeps it up again and it flickers. Move it out of the brush instead.
+                        keep_brush_clear(&mut pile.heights, disc_lo, &disc_before, disc_centre);
                     }
                 }
             }
@@ -2670,5 +2712,40 @@ mod tests {
             (after - before).abs() < before * 0.001,
             "{before} -> {after}"
         );
+    }
+
+    #[test]
+    fn no_snow_stays_under_a_cursor_on_the_window_edge() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = 14.0;
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        let before: f32 = s.piles[&Some(7)].heights.iter().sum();
+        // The cursor tip sits right on the window's top edge, moving slowly and then resting.
+        let mut x = 450.0f32;
+        for step in 0..40 {
+            let vx = if step < 25 { 120.0 } else { 0.0 };
+            x += vx / 60.0;
+            let c = ((x - 101.0) / 2.0).round() as usize;
+            let prev = s.piles[&Some(7)].heights[c - 2..=c + 2].to_vec();
+            s.brush(x, 500.0, vx, 0.0, &rects);
+            let now = &s.piles[&Some(7)].heights[c - 2..=c + 2];
+            for (a, b) in prev.iter().zip(now) {
+                assert!(b <= a, "step {step}: snow under the cursor grew {a} -> {b}");
+            }
+        }
+        // After resting, the whole brush is clear.
+        let c = ((x - 101.0) / 2.0).round() as usize;
+        for &h in &s.piles[&Some(7)].heights[c - 10..=c + 10] {
+            assert!(h < 0.5, "{h} left under the cursor");
+        }
+        let after: f32 = s.piles[&Some(7)].heights.iter().sum();
+        assert!(after <= before + 0.01);
     }
 }
