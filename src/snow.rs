@@ -43,6 +43,9 @@ const PLOW_FRAC: f32 = 0.15;
 const FLING_MIN_SPEED: f32 = 600.0;
 /// Most flakes one brush step throws.
 const MAX_THROWN_PER_STEP: usize = 80;
+/// Seconds snow thrown by the cursor ignores its own window, long enough to clear the snow beside where it was
+/// picked up; after that it may land on that window again.
+const BRUSH_THROW_SKIP_TIME: f32 = 0.25;
 const CLEAR_FRONT_SPEED: f32 = 1000.0;
 const CLEAR_GUST_WIND: f32 = 1250.0;
 const CLEAR_SWIRL_SPEED: f32 = 500.0;
@@ -262,6 +265,9 @@ pub struct Flake {
     pub extra: bool,
     pub ballistic: f32,
     pub skip_owner: isize,
+    /// Seconds left during which the flake does not land on `skip_owner`; infinite for snow shaken off a
+    /// dragged window.
+    pub skip_for: f32,
     /// Rate (1/s) at which `bvx`/`bvy` fade away.
     pub settle: f32,
 }
@@ -593,6 +599,7 @@ impl Snow {
             extra: false,
             ballistic: 0.0,
             skip_owner: 0,
+            skip_for: f32::INFINITY,
             settle: DEFAULT_SETTLE,
         }
     }
@@ -889,6 +896,7 @@ impl Snow {
             extra: true,
             ballistic,
             skip_owner,
+            skip_for: BRUSH_THROW_SKIP_TIME,
             settle: DEFAULT_SETTLE,
         });
     }
@@ -932,6 +940,7 @@ impl Snow {
                 extra: true,
                 ballistic,
                 skip_owner: 0,
+                skip_for: f32::INFINITY,
                 settle: DEFAULT_SETTLE,
             });
         }
@@ -1384,15 +1393,24 @@ impl Snow {
                             let (col_x, surface_y, dx) = touched_points[p_idx];
                             // The snow flies the way the cursor flicks it: sideways on a sideways stroke, up on
                             // an upward one, with a little lift and spread.
+                            // Each flake takes its own share of the cursor's speed, so the snow fans out
+                            // instead of flying as one clump.
                             let side = if dx >= 0.0 { 1.0 } else { -1.0 };
                             let spread = if dir == 0 {
-                                side * rng.gen_range(20.0..80.0)
+                                side * rng.gen_range(20.0..140.0)
                             } else {
-                                rng.gen_range(-40.0..40.0)
+                                rng.gen_range(-80.0..80.0)
                             };
-                            let bvx = (cvx * 0.25 + spread).clamp(-450.0, 450.0);
-                            let bvy =
-                                (cvy * 0.45 - rng.gen_range(60.0..200.0)).clamp(-700.0, 200.0);
+                            // A downward hit splashes the snow out to the sides and up.
+                            let (push_x, push_y) = if cvy > 0.0 {
+                                let k = cvy * rng.gen_range(0.08..0.25);
+                                (side * k, -k)
+                            } else {
+                                (0.0, cvy * rng.gen_range(0.2..0.6))
+                            };
+                            let bvx = (cvx * rng.gen_range(0.12..0.38) + push_x + spread)
+                                .clamp(-450.0, 450.0);
+                            let bvy = (push_y - rng.gen_range(40.0..220.0)).clamp(-700.0, 0.0);
                             self.scratch_spawn_actions
                                 .push((col_x, surface_y, bvx, bvy, skip_hwnd));
                             total_spawned += 1;
@@ -1529,11 +1547,11 @@ impl Snow {
             self.spawn_curtain(edge_x, y, outward, amount);
         }
 
-        // Snow the cursor throws may land on the same window again, like any other snow: it starts just above
-        // the surface so it does not land where it was picked up.
+        // Snow the cursor throws skips its own window while it flies, so it does not crash into the snow beside
+        // where it was picked up; then it may land on that window again, like any other snow.
         let actions = self.scratch_spawn_actions.clone();
-        for (x, y, bvx, bvy, _) in actions {
-            self.spawn_brush_thrown(x, y - 3.0, bvx, bvy, 0);
+        for (x, y, bvx, bvy, skip_owner) in actions {
+            self.spawn_brush_thrown(x, y - 3.0, bvx, bvy, skip_owner);
         }
     }
 
@@ -1695,6 +1713,7 @@ impl Snow {
                                 extra: true,
                                 ballistic: 0.0,
                                 skip_owner: 0,
+                                skip_for: f32::INFINITY,
                                 settle: DEFAULT_SETTLE,
                             });
                         }
@@ -1777,6 +1796,7 @@ impl Snow {
             flake.x +=
                 (flake.vx * strength + (effective_wind + sway) * strength + flake.bvx + swirl_x)
                     * dt;
+            flake.skip_for -= dt;
             let prev_y = flake.y;
             flake.y += (flake.vy * strength + flake.bvy + swirl_y) * dt;
 
@@ -1800,7 +1820,10 @@ impl Snow {
 
             if flake.fade_target > 0.0 && !hold {
                 for seg in segments {
-                    if flake.skip_owner != 0 && seg.owner == Some(flake.skip_owner) {
+                    if flake.skip_owner != 0
+                        && flake.skip_for > 0.0
+                        && seg.owner == Some(flake.skip_owner)
+                    {
                         continue;
                     }
                     if flake.x >= seg.x1 && flake.x <= seg.x2 {
@@ -2934,7 +2957,12 @@ mod tests {
             7isize,
             tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
         )];
-        for (vx, vy) in [(0.0f32, -1500.0f32), (1500.0, 0.0), (-1500.0, 0.0)] {
+        for (vx, vy) in [
+            (0.0f32, -1500.0f32),
+            (1500.0, 0.0),
+            (-1500.0, 0.0),
+            (0.0, 1500.0),
+        ] {
             let mut s = Snow::new(1600.0, 900.0, 0);
             let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
             s.update(0.0, &segs);
@@ -2955,7 +2983,13 @@ mod tests {
             let n = thrown.len() as f32;
             let mean_x = thrown.iter().map(|f| f.bvx).sum::<f32>() / n;
             let mean_y = thrown.iter().map(|f| f.bvy).sum::<f32>() / n;
-            if vy < 0.0 {
+            if vy > 0.0 {
+                // A hit from above splashes the snow up and out to both sides.
+                assert!(mean_y < -100.0, "a downward hit threw snow at {mean_y}");
+                assert!(
+                    thrown.iter().any(|f| f.bvx < -100.0) && thrown.iter().any(|f| f.bvx > 100.0)
+                );
+            } else if vy < 0.0 {
                 assert!(mean_y < -300.0, "an upward flick threw snow at {mean_y}");
             } else {
                 assert!(
@@ -2999,6 +3033,42 @@ mod tests {
         assert!(
             lowest < 515.0,
             "thrown snow fell past the window's top edge to y = {lowest}"
+        );
+    }
+
+    #[test]
+    fn snow_flicked_sideways_flies_off_instead_of_landing_at_once() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        // A heap the cursor knocks through, with deep snow on both sides.
+        for (i, h) in s
+            .piles
+            .get_mut(&Some(7))
+            .unwrap()
+            .heights
+            .iter_mut()
+            .enumerate()
+        {
+            let x = 101.0 + 2.0 * i as f32;
+            *h = 20.0 + (30.0 - (x - 600.0).abs()).max(0.0);
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        for k in 0..8 {
+            s.brush(560.0 + 25.0 * k as f32 / 8.0, 488.0, 1500.0, 0.0, &rects);
+        }
+        let thrown = s.flakes.iter().filter(|f| f.extra).count();
+        assert!(thrown >= 20);
+        for _ in 0..12 {
+            s.update(1.0 / 60.0, &segs);
+        }
+        let flying = s.flakes.iter().filter(|f| f.extra && f.x > 600.0).count();
+        assert!(
+            flying * 2 > thrown,
+            "only {flying} of {thrown} flakes flew on"
         );
     }
 }
