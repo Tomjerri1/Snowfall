@@ -39,6 +39,8 @@ const MAX_SLOPE: f32 = 2.2;
 const ACCUMULATION: f32 = 1.8;
 const EDGE_ZONE: f32 = 28.0;
 const PLOW_FRAC: f32 = 0.4;
+/// Cursor speed (px/s) from which plowed snow starts to fly off as flakes instead of being pushed along.
+const FLING_MIN_SPEED: f32 = 600.0;
 const CLEAR_FRONT_SPEED: f32 = 1000.0;
 const CLEAR_GUST_WIND: f32 = 1250.0;
 const CLEAR_SWIRL_SPEED: f32 = 500.0;
@@ -870,54 +872,62 @@ impl Snow {
         }
 
         let len = pile_heights.len() as isize;
-        for (k, &w) in weights.iter().enumerate().take(w_cols) {
-            let amt = berm_amt * w;
+        // Only a fast stroke throws the snow that does not fit on the berm; a slow one pushes it further along.
+        let throws = speed >= FLING_MIN_SPEED;
+        let mut carry = 0.0f32;
+        let mut k = 0usize;
+        loop {
+            let amt = weights.get(k).map_or(0.0, |w| berm_amt * w) + carry;
+            carry = 0.0;
+            if k >= w_cols && amt <= 0.01 {
+                break;
+            }
             let target_col = start_c + (k as isize) * step;
-            if target_col >= 0 && target_col < len {
-                let idx = target_col as usize;
-                // The cap falls off ahead of the plow, so the berm is a mound sloping away from the cursor
-                // rather than a flat-topped wall.
-                let ahead = k as f32 / w_cols as f32;
-                let col_cap = max_allowed * (0.45 + 0.55 * (1.0 - ahead * ahead));
-                let old_h = pile_heights[idx];
-                let new_h = old_h + amt;
-                if new_h > col_cap {
-                    let actual_berm = (col_cap - old_h).max(0.0);
-                    pile_heights[idx] = old_h.max(col_cap);
-                    if *total_spawned < 40 {
-                        let col_x = pile_x_start + idx as f32 * 2.0 + 1.0;
-                        let surface_y = base_y - pile_heights[idx];
-                        let bvx = if dir != 0 {
-                            ((dir as f32) * (30.0 + 0.1 * speed)).clamp(-350.0, 350.0)
-                                + rng.gen_range(-40.0..40.0)
-                        } else {
-                            let s_sign = (col_x - cx).signum();
-                            let s_sign = if s_sign == 0.0 { 1.0 } else { s_sign };
-                            s_sign * rng.gen_range(30.0..90.0)
-                        };
-                        let bvy = rng.gen_range(-20.0..40.0);
-                        scratch_spawn_actions.push((col_x, surface_y, bvx, bvy, skip_owner));
-                        *total_spawned += 1;
-                    }
-                    if let Some(d) = diag {
-                        d.berm_mass += actual_berm;
-                    }
-                } else {
-                    pile_heights[idx] = new_h;
-                    if let Some(d) = diag {
-                        d.berm_mass += amt;
-                    }
-                }
-                *min_c_ref = (*min_c_ref).min(idx);
-                *max_c_ref = (*max_c_ref).max(idx);
-            } else {
+            if target_col < 0 || target_col >= len {
+                // Whatever reaches the end of the window falls off its edge.
                 let edge_x = if target_col < 0 { full_l } else { full_r };
                 let outward = if target_col < 0 { -1.0 } else { 1.0 };
                 scratch_curtain_actions.push((edge_x, base_y, outward, amt));
                 if let Some(d) = diag {
                     d.curtain_mass += amt;
                 }
+                break;
             }
+            let idx = target_col as usize;
+            // The cap falls off ahead of the plow, so the berm is a mound sloping away from the cursor rather
+            // than a flat-topped wall; its front still stands above the undisturbed snow.
+            let ahead = (k as f32 / w_cols as f32).min(1.0);
+            let col_cap = max_allowed * (0.7 + 0.3 * (1.0 - ahead * ahead));
+            let old_h = pile_heights[idx];
+            let room = (col_cap - old_h).max(0.0);
+            let kept = amt.min(room);
+            pile_heights[idx] = old_h + kept;
+            if let Some(d) = diag {
+                d.berm_mass += kept;
+            }
+            let excess = amt - kept;
+            if excess > 0.0 {
+                if throws && *total_spawned < 40 {
+                    let col_x = pile_x_start + idx as f32 * 2.0 + 1.0;
+                    let surface_y = base_y - pile_heights[idx];
+                    let bvx = if dir != 0 {
+                        ((dir as f32) * (30.0 + 0.1 * speed)).clamp(-350.0, 350.0)
+                            + rng.gen_range(-40.0..40.0)
+                    } else {
+                        let s_sign = (col_x - cx).signum();
+                        let s_sign = if s_sign == 0.0 { 1.0 } else { s_sign };
+                        s_sign * rng.gen_range(30.0..90.0)
+                    };
+                    let bvy = rng.gen_range(-20.0..40.0);
+                    scratch_spawn_actions.push((col_x, surface_y, bvx, bvy, skip_owner));
+                    *total_spawned += 1;
+                } else if !throws {
+                    carry = excess;
+                }
+            }
+            *min_c_ref = (*min_c_ref).min(idx);
+            *max_c_ref = (*max_c_ref).max(idx);
+            k += 1;
         }
     }
 
@@ -1209,7 +1219,7 @@ impl Snow {
                         } else {
                             0
                         };
-                        let fling_frac = ((speed_val - 600.0) / 1400.0).clamp(0.0, 0.8);
+                        let fling_frac = ((speed_val - FLING_MIN_SPEED) / 1400.0).clamp(0.0, 0.8);
 
                         let thrown_part = total_removed * fling_frac;
                         let flake_count =
@@ -2461,5 +2471,28 @@ mod tests {
                 .fold(peak, f32::max);
         }
         assert!(peak < depth * 2.0, "berm peak {peak}");
+    }
+
+    #[test]
+    fn slow_plow_pushes_snow_without_throwing_it() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        s.height_limit = false;
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = 20.0;
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        let (speed, dt) = (200.0, 1.0 / 60.0);
+        let mut x = 150.0f32;
+        // A short stroke: the berm must not reach the far edge, where pushed snow is allowed to fall off.
+        while x < 350.0 {
+            x += speed * dt;
+            s.brush(x, 490.0, speed, 0.0, &rects);
+        }
+        assert!(s.flakes.is_empty(), "{} flakes thrown", s.flakes.len());
     }
 }
