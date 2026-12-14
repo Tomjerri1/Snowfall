@@ -105,8 +105,19 @@ impl TrayUi {
         let sep = PredefinedMenuItem::separator;
         let add = |item: &dyn IsMenuItem| menu.append(item).map_err(|e| e.to_string());
 
+        let mut flags = Vec::new();
+        let mut flag = |b: &mut Builder, label: &str, field: FlagField| {
+            let item = b.check(label, Action::Flip(field));
+            flags.push(Flag {
+                field,
+                item: item.clone(),
+            });
+            item
+        };
+
         let pause = b.check("Pause", Action::Pause);
         add(&pause)?;
+        add(&flag(&mut b, "Stop snowfall", |s| &s.snowfall_stopped))?;
         add(&b.button("Clear snow", Action::Clear))?;
         add(&sep())?;
 
@@ -126,16 +137,7 @@ impl TrayUi {
             radios.push(radio);
         }
 
-        let mut flags = Vec::new();
         let accumulate = Submenu::new("Accumulate on", true);
-        let mut flag = |b: &mut Builder, label: &str, field: FlagField| {
-            let item = b.check(label, Action::Flip(field));
-            flags.push(Flag {
-                field,
-                item: item.clone(),
-            });
-            item
-        };
         for (label, field) in [
             ("Windows", (|s| &s.acc_windows) as FlagField),
             ("Dock", |s| &s.acc_dock),
