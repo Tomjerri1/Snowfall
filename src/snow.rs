@@ -68,37 +68,33 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Undoes any snow that smoothing or relaxing slid back under the brush: `before` holds the heights of the
-/// columns `lo..lo + before.len()` right after the brush plowed them. Snow above those heights goes to the first
-/// column outside the brush on the side of `centre`, and that side is relaxed without spilling back in.
-fn keep_brush_clear(heights: &mut [f32], lo: usize, before: &[f32], centre: usize) {
-    let len = heights.len();
-    let hi = lo + before.len();
-    if before.is_empty() || hi > len {
-        return;
-    }
-    let (mut to_left, mut to_right) = (0.0f32, 0.0f32);
-    for (k, &b) in before.iter().enumerate() {
-        let i = lo + k;
-        if heights[i] > b {
-            let excess = heights[i] - b;
-            heights[i] = b;
-            if i < centre {
-                to_left += excess;
-            } else {
-                to_right += excess;
-            }
+/// Radius (px) of the cursor's brush.
+const BRUSH_RADIUS: f32 = 26.0;
+
+/// The columns of a window pile the cursor's brush disc (centre `cx, cy`) sits in: the disc reaches the pile's
+/// base line and comes down to the snow surface. Snow does not land there and does not slide in or out.
+fn brush_block(
+    heights: &[f32],
+    x_start: f32,
+    base: f32,
+    cx: f32,
+    cy: f32,
+) -> Option<(usize, usize)> {
+    let r = BRUSH_RADIUS;
+    let first = (((cx - r - x_start) / 2.0).floor().max(0.0)) as usize;
+    let last = ((((cx + r - x_start) / 2.0).ceil()) as usize).min(heights.len());
+    let mut range: Option<(usize, usize)> = None;
+    for (i, &h) in heights.iter().enumerate().take(last).skip(first) {
+        let dx = x_start + i as f32 * 2.0 + 1.0 - cx;
+        if dx.abs() >= r {
+            continue;
+        }
+        let s = (r * r - dx * dx).sqrt();
+        if cy - s <= base && cy + s >= base - h - 2.0 {
+            range = Some(range.map_or((i, i), |(a, _)| (a, i)));
         }
     }
-    if lo > 0 {
-        let l = lo - 1;
-        heights[l] += to_left;
-        relax_range(heights, l.saturating_sub(12), l, MAX_SLOPE);
-    }
-    if hi < len {
-        heights[hi] += to_right;
-        relax_range(heights, hi, hi + 12, MAX_SLOPE);
-    }
+    range
 }
 
 /// Mass-conserving 1-2-1 blur of `heights[lo..=hi]`, `passes` times. The end columns trade snow only with
@@ -127,6 +123,19 @@ fn smooth_range(heights: &mut [f32], lo: usize, hi: usize, passes: usize) {
 }
 
 fn relax_range(heights: &mut [f32], lo: usize, hi: usize, max_slope: f32) -> bool {
+    relax_range_around(heights, lo, hi, max_slope, None)
+}
+
+/// `relax_range` that leaves the columns of `blocked` (inclusive) alone: no snow slides into or out of them.
+/// The cursor uses it to hold up the snow walls beside it.
+fn relax_range_around(
+    heights: &mut [f32],
+    lo: usize,
+    hi: usize,
+    max_slope: f32,
+    blocked: Option<(usize, usize)>,
+) -> bool {
+    let free = |i: usize| blocked.is_none_or(|(b_lo, b_hi)| i < b_lo || i > b_hi);
     let len = heights.len();
     if len < 2 {
         return false;
@@ -140,6 +149,9 @@ fn relax_range(heights: &mut [f32], lo: usize, hi: usize, max_slope: f32) -> boo
 
     // Sweep 1: left-to-right
     for i in start..end {
+        if !free(i) || !free(i + 1) {
+            continue;
+        }
         let d = heights[i] - heights[i + 1];
         if d.abs() > max_slope {
             let m = (d.abs() - max_slope) * 0.5;
@@ -155,6 +167,9 @@ fn relax_range(heights: &mut [f32], lo: usize, hi: usize, max_slope: f32) -> boo
 
     // Sweep 2: right-to-left
     for i in (start..end).rev() {
+        if !free(i) || !free(i + 1) {
+            continue;
+        }
         let d = heights[i] - heights[i + 1];
         if d.abs() > max_slope {
             let m = (d.abs() - max_slope) * 0.5;
@@ -415,6 +430,8 @@ pub struct Snow {
     pub clear_dir: f32,
     /// The window being dragged and its upward speed (px/s), see `set_dragged`.
     pub dragged: Option<(isize, f32)>,
+    /// Where the cursor's brush was last applied, see `brush_block`.
+    cursor: Option<(f32, f32)>,
     /// False once the snowfall is stopped: flakes already in the air finish falling, no new ones appear, and
     /// the snow that has landed stays. See `set_snowing`.
     snowing: bool,
@@ -500,6 +517,7 @@ impl Snow {
             snowing: true,
             clear_dir: 1.0,
             dragged: None,
+            cursor: None,
         }
     }
 
@@ -1127,7 +1145,8 @@ impl Snow {
         }
 
         let mut rng = rand::thread_rng();
-        let radius = 26.0f32;
+        let radius = BRUSH_RADIUS;
+        self.cursor = Some((cx, cy));
         let mut total_spawned = 0;
         self.scratch_spawn_actions.clear();
 
@@ -1263,12 +1282,6 @@ impl Snow {
                     }
 
                     if total_removed > 0.0 {
-                        // The plowed columns under the brush, as the brush left them.
-                        let disc_col = |x: f32| ((x - pile.x_start - 1.0) / 2.0).round() as isize;
-                        let disc_lo = disc_col(cx - radius).clamp(0, len as isize) as usize;
-                        let disc_hi = (disc_col(cx + radius) + 1).clamp(0, len as isize) as usize;
-                        let disc_before = pile.heights[disc_lo..disc_hi].to_vec();
-                        let disc_centre = disc_col(cx).clamp(0, len as isize) as usize;
                         // The heights changed even when the relax below finds nothing to even out (a thin
                         // layer), so the drawn shape must be rebuilt now, not when the next flake lands.
                         pile.dirty = true;
@@ -1332,7 +1345,7 @@ impl Snow {
 
                         let mut diag_ref = self.brush_diag.take();
                         if dir != 0 {
-                            let start_c = col_of(cx + (dir as f32) * radius);
+                            let start_c = col_of(cx + (dir as f32) * (radius + 2.0));
                             Self::distribute_berm(
                                 remaining_part,
                                 start_c,
@@ -1361,7 +1374,7 @@ impl Snow {
                             let half_rem = remaining_part * 0.5;
                             Self::distribute_berm(
                                 half_rem,
-                                col_of(cx + radius),
+                                col_of(cx + radius + 2.0),
                                 1,
                                 &mut pile.heights,
                                 &mut min_c,
@@ -1383,7 +1396,7 @@ impl Snow {
                             );
                             Self::distribute_berm(
                                 half_rem,
-                                col_of(cx - radius),
+                                col_of(cx - radius - 2.0),
                                 -1,
                                 &mut pile.heights,
                                 &mut min_c,
@@ -1407,30 +1420,32 @@ impl Snow {
                         self.brush_diag = diag_ref;
 
                         // Rounds the crest of the heap and the rims of the trench, without touching the snow
-                        // further away.
+                        // further away. Neither this nor the relax below moves snow across the cursor, which holds
+                        // up the walls beside it; otherwise snow slides back under the cursor and flickers.
                         let near_lo = col_of(cx - radius).max(0) as usize;
                         let near_hi = col_of(cx + radius).max(0) as usize;
                         let span = w_cols + 2;
-                        smooth_range(
-                            &mut pile.heights,
-                            near_lo.saturating_sub(span),
-                            near_hi + span,
-                            1,
-                        );
+                        let blocked = brush_block(&pile.heights, pile.x_start, base, cx, cy);
+                        let (lo, hi) = (near_lo.saturating_sub(span), near_hi + span);
+                        match blocked {
+                            Some((b_lo, b_hi)) => {
+                                if b_lo > 0 {
+                                    smooth_range(&mut pile.heights, lo, b_lo - 1, 1);
+                                }
+                                smooth_range(&mut pile.heights, b_hi + 1, hi, 1);
+                            }
+                            None => smooth_range(&mut pile.heights, lo, hi, 1),
+                        }
                         pile.dirty = true;
-                        if min_c <= max_c
-                            && relax_range(
+                        if min_c <= max_c {
+                            relax_range_around(
                                 &mut pile.heights,
                                 min_c.saturating_sub(4),
                                 max_c + 4,
                                 2.6,
-                            )
-                        {
-                            pile.dirty = true;
+                                blocked,
+                            );
                         }
-                        // Smoothing and relaxing slide snow from the trench walls back under the cursor, where
-                        // the next step sweeps it up again and it flickers. Move it out of the brush instead.
-                        keep_brush_clear(&mut pile.heights, disc_lo, &disc_before, disc_centre);
                     }
                 }
             }
@@ -1748,7 +1763,16 @@ impl Snow {
             if landed {
                 if let Some(pile) = self.piles.get_mut(&land_seg_owner) {
                     let col_idx = ((flake.x - pile.x_start) / 2.0).floor() as i32;
-                    if col_idx >= 0 && (col_idx as usize) < pile.heights.len() {
+                    // On a window, the cursor holds the snow off: a flake that lands on it is gone.
+                    let blocked = match self.cursor {
+                        Some((cx, cy)) if !is_floor_like(land_seg_owner) => {
+                            brush_block(&pile.heights, pile.x_start, pile.y, cx, cy)
+                        }
+                        _ => None,
+                    };
+                    let on_cursor = blocked
+                        .is_some_and(|(a, b)| col_idx >= a as i32 - 1 && col_idx <= b as i32 + 1);
+                    if col_idx >= 0 && (col_idx as usize) < pile.heights.len() && !on_cursor {
                         let target_col = col_idx as usize;
                         let amount = (0.5 + 0.35 * flake.r) * ACCUMULATION;
                         let max_h = Self::landing_cap(height_limit, land_seg_owner, pile.y);
@@ -1778,11 +1802,12 @@ impl Snow {
                             touched_max = touched_max.max(c_right);
                         }
 
-                        let _ = relax_range(
+                        let _ = relax_range_around(
                             &mut pile.heights,
                             touched_min.saturating_sub(4),
                             touched_max + 4,
                             MAX_SLOPE,
+                            blocked,
                         );
                         pile.dirty = true;
                     }
@@ -1957,12 +1982,18 @@ impl Snow {
                 }
             }
 
+            // The trimmed columns can sit at both edges, so this relax may span the whole pile: keep it off the
+            // cursor too.
+            let blocked = self
+                .cursor
+                .and_then(|(cx, cy)| brush_block(&pile.heights, pile.x_start, pile.y, cx, cy));
             if pile_modified
-                && relax_range(
+                && relax_range_around(
                     &mut pile.heights,
                     min_c.saturating_sub(4),
                     max_c + 4,
                     MAX_SLOPE,
+                    blocked,
                 )
             {
                 pile.dirty = true;
@@ -2747,5 +2778,39 @@ mod tests {
         }
         let after: f32 = s.piles[&Some(7)].heights.iter().sum();
         assert!(after <= before + 0.01);
+    }
+
+    #[test]
+    fn falling_snow_does_not_build_up_under_a_resting_cursor() {
+        let mut s = Snow::new(800.0, 600.0, 2500);
+        s.height_limit = false;
+        let segs = [seg(Some(7), 100.0, 700.0, 300.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = 28.0;
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 300.0, 600.0, 300.0).unwrap(),
+        )];
+        // The cursor rests on the window's top edge while it keeps snowing; trims at the window's edges relax the
+        // whole pile now and then.
+        let c = ((400.0 - 101.0) / 2.0f32).round() as usize;
+        for frame in 0..600 {
+            let wall = s.piles[&Some(7)].heights[c + 13];
+            s.brush(400.0, 300.0, 0.0, 0.0, &rects);
+            s.update(1.0 / 60.0, &segs);
+            if frame > 120 {
+                let hs = &s.piles[&Some(7)].heights;
+                let under = hs[c - 12..=c + 12].iter().cloned().fold(0.0, f32::max);
+                assert!(under < 0.01, "frame {frame}: {under} under the cursor");
+                // The wall beside the cursor stands still instead of slumping in and being pushed back.
+                assert!(
+                    hs[c + 13] > wall - 1.0,
+                    "frame {frame}: wall {wall} -> {}",
+                    hs[c + 13]
+                );
+            }
+        }
     }
 }
