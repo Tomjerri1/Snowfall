@@ -919,11 +919,7 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
     FillRect(hdc, &s_sys, s_brush);
     let _ = DeleteObject(HGDIOBJ(s_brush.0));
     let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
-    let stop_str = if is_stopped {
-        "Start snow"
-    } else {
-        "Stop snow"
-    };
+    let stop_str = if is_stopped { "Start" } else { "Stop" };
     draw_text_str(
         hdc,
         stop_str,
@@ -940,7 +936,7 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
     let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
     draw_text_str(
         hdc,
-        "Clear snow",
+        "Clear",
         &mut c_sys,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
