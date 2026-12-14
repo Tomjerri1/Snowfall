@@ -1134,19 +1134,12 @@ impl Snow {
                     let mut max_c = 0;
                     let mut touched_points: Vec<(f32, f32, f32)> = Vec::new();
 
-                    let cx_col = ((cx - pile.x_start - 1.0) / 2.0).round() as isize;
-                    let start_search = (cx_col - 20).max(0) as usize;
-                    let end_search = (cx_col + 20).min(pile.heights.len() as isize - 1) as usize;
-                    let mut local_max = 0.0f32;
-                    if start_search <= end_search && end_search < pile.heights.len() {
-                        for &h in pile.heights.iter().take(end_search + 1).skip(start_search) {
-                            if h > local_max {
-                                local_max = h;
-                            }
-                        }
-                    }
+                    // The berm pushed ahead of the cursor rises only a little above the snow it is made of. The
+                    // cap follows the mean depth of the whole pile, which plowing never raises; a cap from the
+                    // snow near the cursor would include the berm itself and ratchet up on every brush step.
+                    let mean_depth = pile.heights.iter().sum::<f32>() / len as f32;
                     let hard_cap_val = Self::hard_cap(false, owner, base);
-                    let plow_cap = hard_cap_val.min((local_max * 1.35 + 6.0).max(18.0));
+                    let plow_cap = hard_cap_val.min((mean_depth * 1.5 + 10.0).max(18.0));
 
                     for i in 0..len {
                         let h = pile.heights[i];
@@ -2393,5 +2386,46 @@ mod tests {
             s.update(0.05, &[]);
         }
         assert!(!s.is_clearing());
+    }
+
+    #[test]
+    fn plowed_berm_stays_near_snow_depth() {
+        let mut s = Snow::new(1600.0, 900.0, 0);
+        s.height_limit = false;
+        let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+        s.update(0.0, &segs);
+        let depth = 30.0;
+        for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+            *h = depth;
+        }
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        // A slow sweep through the middle of the snow used to stack a berm hundreds of pixels tall.
+        let (speed, dt) = (500.0, 1.0 / 60.0);
+        let mut x = 150.0f32;
+        let mut peak = 0.0f32;
+        while x < 1000.0 {
+            let nx = x + speed * dt;
+            let steps = (((nx - x) / 12.0).ceil() as i32).clamp(1, 8);
+            for i in 1..=steps {
+                s.brush(
+                    x + (nx - x) * i as f32 / steps as f32,
+                    500.0 - depth * 0.5,
+                    speed,
+                    0.0,
+                    &rects,
+                );
+            }
+            x = nx;
+            s.update(dt, &segs);
+            peak = s.piles[&Some(7)]
+                .heights
+                .iter()
+                .cloned()
+                .fold(peak, f32::max);
+        }
+        assert!(peak < depth * 2.0, "berm peak {peak}");
     }
 }
