@@ -92,4 +92,52 @@ pub trait Backend: Sized {
     }
     /// Human-readable list of all windows and why each one was accepted or rejected (`--dump`).
     fn dump_windows(&self) -> String;
+    /// Radius of the windows' rounded top corners in overlay pixels, at the current display scale; 0 where the
+    /// system draws square corners or the radius is unknown. Snow on a window lies down its corners.
+    fn corner_radius(&self) -> f32 {
+        0.0
+    }
+}
+
+/// Radius (points) of a titled window's corners on macOS with Darwin kernel `darwin_major`: Big Sur through Sequoia
+/// round them by 10 pt, Tahoe (Darwin 25) by 26 pt for the usual window with a toolbar, and macOS 27 by 20 pt.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_corner_radius(darwin_major: u32) -> f32 {
+    match darwin_major {
+        0..=19 => 5.0,
+        20..=24 => 10.0,
+        25 => 26.0,
+        _ => 20.0,
+    }
+}
+
+/// Radius (px) of a window's top corners on a Linux desktop, by `XDG_CURRENT_DESKTOP` and the desktop's scale:
+/// GNOME (libadwaita) rounds them by 12 px, KDE Plasma's Breeze by 5 px; other desktops are taken as square.
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+pub fn linux_corner_radius(desktop: &str, scale: f32) -> f32 {
+    let desktop = desktop.to_ascii_uppercase();
+    let radius = if desktop.contains("GNOME") {
+        12.0
+    } else if desktop.contains("KDE") {
+        5.0
+    } else {
+        0.0
+    };
+    radius * scale.max(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corner_radius_by_platform_version() {
+        assert_eq!(mac_corner_radius(19), 5.0);
+        assert_eq!(mac_corner_radius(24), 10.0);
+        assert_eq!(mac_corner_radius(25), 26.0);
+        assert_eq!(mac_corner_radius(26), 20.0);
+        assert_eq!(linux_corner_radius("ubuntu:GNOME", 1.0), 12.0);
+        assert_eq!(linux_corner_radius("KDE", 2.0), 10.0);
+        assert_eq!(linux_corner_radius("XFCE", 1.0), 0.0);
+    }
 }
