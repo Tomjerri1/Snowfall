@@ -1190,9 +1190,9 @@ impl Snow {
 
         let mut rng = rand::thread_rng();
         let radius = BRUSH_RADIUS;
-        // A cursor pushing snow sideways keeps plowing through its own heap; only a resting or sinking one can
-        // be buried.
-        let pushing = cvx.abs() > 40.0;
+        // A cursor pushing snow sideways keeps plowing through its own heap, and a fast stroke in any direction
+        // cuts through; only a resting or slowly sinking one can be buried.
+        let pushing = cvx.abs() > 40.0 || speed > 150.0;
         self.cursor = Some((cx, cy, pushing));
         let mut total_spawned = 0;
         self.scratch_spawn_actions.clear();
@@ -1298,7 +1298,9 @@ impl Snow {
 
                     // The brush plows only while the cursor moves; a resting cursor just keeps the snow out of
                     // its solid core, so hovering over a drift leaves a round dent instead of digging a pit.
-                    let plow_frac = PLOW_FRAC * (speed / 60.0).clamp(0.0, 1.0);
+                    // A fast stroke bites deeper, so it has more snow to throw.
+                    let plow_frac = PLOW_FRAC * (speed / 60.0).clamp(0.0, 1.0)
+                        + 0.25 * ((speed - FLING_MIN_SPEED) / 1400.0).clamp(0.0, 1.0);
                     // A cursor that has sunk into the drift digs nothing, and the snow closes over it.
                     let sunk = !pushing && cursor_buried(&pile.heights, pile.x_start, base, cx, cy);
                     if sunk {
@@ -1363,7 +1365,7 @@ impl Snow {
 
                         let thrown_part = total_removed * fling_frac;
                         let flake_count =
-                            ((thrown_part / 1.5).round() as usize).min(40 - total_spawned);
+                            ((thrown_part / 0.8).round() as usize).min(40 - total_spawned);
                         let skip_hwnd = owner.unwrap_or(0);
                         for _ in 0..flake_count {
                             if touched_points.is_empty() || total_spawned >= 40 {
@@ -1371,23 +1373,17 @@ impl Snow {
                             }
                             let p_idx = rng.gen_range(0..touched_points.len());
                             let (col_x, surface_y, dx) = touched_points[p_idx];
-                            let bvx = if dir != 0 {
-                                ((dir as f32) * (30.0 + 0.1 * speed_val)).clamp(-350.0, 350.0)
-                                    + rng.gen_range(-40.0..40.0)
+                            // The snow flies the way the cursor flicks it: sideways on a sideways stroke, up on
+                            // an upward one, with a little lift and spread.
+                            let side = if dx >= 0.0 { 1.0 } else { -1.0 };
+                            let spread = if dir == 0 {
+                                side * rng.gen_range(20.0..80.0)
                             } else {
-                                let s_sign = (col_x - cx).signum();
-                                let s_sign = if s_sign == 0.0 {
-                                    if dx >= 0.0 {
-                                        1.0
-                                    } else {
-                                        -1.0
-                                    }
-                                } else {
-                                    s_sign
-                                };
-                                s_sign * rng.gen_range(30.0..90.0)
+                                rng.gen_range(-40.0..40.0)
                             };
-                            let bvy = rng.gen_range(-20.0..40.0);
+                            let bvx = (cvx * 0.45 + spread).clamp(-700.0, 700.0);
+                            let bvy =
+                                (cvy * 0.45 - rng.gen_range(40.0..140.0)).clamp(-700.0, 200.0);
                             self.scratch_spawn_actions
                                 .push((col_x, surface_y, bvx, bvy, skip_hwnd));
                             total_spawned += 1;
@@ -2916,6 +2912,44 @@ mod tests {
         let c = ((400.0 - 101.0) / 2.0f32).round() as usize;
         for &h in &s.piles[&Some(7)].heights[c - 4..=c + 4] {
             assert!(h > 39.0, "the snow over a buried cursor dropped to {h}");
+        }
+    }
+
+    #[test]
+    fn a_fast_flick_throws_snow_the_way_it_goes() {
+        let rects = [(
+            7isize,
+            tiny_skia::Rect::from_xywh(100.0, 500.0, 1000.0, 400.0).unwrap(),
+        )];
+        for (vx, vy) in [(0.0f32, -1500.0f32), (1500.0, 0.0), (-1500.0, 0.0)] {
+            let mut s = Snow::new(1600.0, 900.0, 0);
+            let segs = [seg(Some(7), 100.0, 1100.0, 500.0)];
+            s.update(0.0, &segs);
+            for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
+                *h = 20.0;
+            }
+            // One frame of the stroke, in 8 brush steps through the snow.
+            for k in 0..8 {
+                let t = k as f32 / 8.0;
+                s.brush(500.0 + vx / 60.0 * t, 505.0 + vy / 60.0 * t, vx, vy, &rects);
+            }
+            let thrown: Vec<_> = s.flakes.iter().filter(|f| f.extra).collect();
+            assert!(
+                thrown.len() >= 10,
+                "only {} flakes for ({vx}, {vy})",
+                thrown.len()
+            );
+            let n = thrown.len() as f32;
+            let mean_x = thrown.iter().map(|f| f.bvx).sum::<f32>() / n;
+            let mean_y = thrown.iter().map(|f| f.bvy).sum::<f32>() / n;
+            if vy < 0.0 {
+                assert!(mean_y < -300.0, "an upward flick threw snow at {mean_y}");
+            } else {
+                assert!(
+                    mean_x * vx.signum() > 300.0,
+                    "a sideways flick threw snow at {mean_x}"
+                );
+            }
         }
     }
 }
