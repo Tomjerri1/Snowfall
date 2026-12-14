@@ -2155,9 +2155,9 @@ impl Snow {
                 continue;
             }
 
-            for i in 0..num_cols {
-                if pile.heights[i] > h_cap {
-                    pile.heights[i] = h_cap;
+            for (i, h) in pile.heights.iter_mut().enumerate() {
+                if *h > h_cap {
+                    *h = h_cap;
                     pile_modified = true;
                     min_c = min_c.min(i);
                     max_c = max_c.max(i);
@@ -3377,12 +3377,13 @@ mod tests {
         assert!(lumps
             .iter()
             .all(|&(x, vx)| (x - 200.0).abs().min((x - 1000.0).abs()) < 2.0 && vx.abs() < 20.0));
-        // The end column stands at most about a slope's step high; the layer rises inward from it.
+        // The end column stands at most about a slope's step high (plus a flake that may have just landed on it);
+        // the layer rises inward from it.
         let p = &s.piles[&Some(7)];
         let n = p.heights.len();
         for (end, inner) in [(0, 8), (n - 1, n - 9)] {
             assert!(
-                p.heights[end] < MAX_SLOPE * 1.5,
+                p.heights[end] < MAX_SLOPE + 2.5,
                 "end column {}",
                 p.heights[end]
             );
