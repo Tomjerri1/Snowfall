@@ -22,18 +22,45 @@ use ::windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, PostMessageW, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE,
+    FindWindowW, GetCursorPos, PostMessageW, SetWindowPos, ShowWindow, HWND_TOPMOST,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_CLOSE,
 };
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 pub struct WindowsBackend {
     state: Arc<AppState>,
     overlay: overlay::Overlay,
     tray_thread: Option<JoinHandle<()>>,
     high_priority: bool,
+    /// Last visibility applied to the overlay, `None` before the first call.
+    overlay_visible: Option<bool>,
+    /// When the overlay last checked that no other window covers it.
+    top_checked: Instant,
+}
+
+/// How often the overlay checks that it is still above all other windows.
+const TOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+impl WindowsBackend {
+    /// Puts the overlay (and the settings window above it) back on top of the z-order.
+    fn raise_overlay(&self) {
+        unsafe {
+            let _ = SetWindowPos(
+                self.overlay.hwnd(),
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        settings_ui::raise_if_visible();
+    }
 }
 
 impl Backend for WindowsBackend {
@@ -50,6 +77,8 @@ impl Backend for WindowsBackend {
             overlay,
             tray_thread,
             high_priority: false,
+            overlay_visible: None,
+            top_checked: Instant::now(),
         }
     }
 
@@ -74,9 +103,23 @@ impl Backend for WindowsBackend {
     }
 
     fn set_overlay_visible(&mut self, visible: bool) {
-        let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
-        unsafe {
-            let _ = ShowWindow(self.overlay.hwnd(), cmd);
+        if self.overlay_visible == Some(visible) {
+            if visible && self.top_checked.elapsed() >= TOP_CHECK_INTERVAL {
+                self.top_checked = Instant::now();
+                if tracker::covered_by_other_window(self.overlay.hwnd()) {
+                    self.raise_overlay();
+                }
+            }
+            return;
+        }
+        self.overlay_visible = Some(visible);
+        if visible {
+            // A full-screen app may have taken the top of the topmost band while the overlay was hidden.
+            self.raise_overlay();
+        } else {
+            unsafe {
+                let _ = ShowWindow(self.overlay.hwnd(), SW_HIDE);
+            }
         }
     }
 
