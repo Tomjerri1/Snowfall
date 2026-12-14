@@ -11,9 +11,10 @@ pub use http::http_get;
 
 use crate::app::AppState;
 use crate::geometry::{Monitor, WinRect, WindowInfo};
-use crate::sys::{Backend, ScreenBounds, WindowId};
+use crate::sys::{Backend, ScreenBounds, WindowId, DEFAULT_REFRESH_RATE};
 use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use ::windows::Win32::Graphics::Dwm::DwmFlush;
+use ::windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
 use ::windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use ::windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL,
@@ -140,6 +141,26 @@ impl Backend for WindowsBackend {
 
     fn wait_vsync(&self) -> bool {
         unsafe { DwmFlush().is_ok() }
+    }
+
+    fn refresh_rate(&self) -> u32 {
+        let mut mode = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: `mode` is a valid DEVMODEW with dmSize set; a null device name means the primary display.
+        let ok = unsafe {
+            EnumDisplaySettingsW(
+                ::windows::core::PCWSTR::null(),
+                ENUM_CURRENT_SETTINGS,
+                &mut mode,
+            )
+        };
+        match mode.dmDisplayFrequency {
+            // 0 and 1 mean "hardware default".
+            hz if ok.as_bool() && hz > 1 => hz,
+            _ => DEFAULT_REFRESH_RATE,
+        }
     }
 
     fn dump_windows(&self) -> String {
