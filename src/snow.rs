@@ -37,16 +37,16 @@ pub fn ground_owner(i: usize) -> Option<isize> {
 
 const MAX_SLOPE: f32 = 2.2;
 const ACCUMULATION: f32 = 1.8;
-/// Widest rounded end (px) a window's snow layer gets inside its edges.
-const EDGE_ROUND_MAX: f32 = 60.0;
-/// Width of the rounded end, as a share of the layer's thickness; the cornice over the corner continues it.
-const EDGE_ROUND_SHARE: f32 = 1.0;
-/// Columns from each end of a window's pile where the snow is cohesive (see `relax_range_around`).
-const EDGE_COHESION_COLS: usize = 32;
-/// How many times steeper snow holds near a window's edges than elsewhere.
-const EDGE_COHESION: f32 = 10.0;
-/// Snow (height units) in one clump rolling off a window's edge.
-const SNOW_PER_CLUMP: f32 = 0.6;
+/// Radius (px) of a window's rounded top corners (Windows 11), which the snow's bed follows down at its ends.
+const CORNER_RADIUS: f32 = 8.0;
+/// Superellipse exponent of those corners.
+const CORNER_EXPONENT: f32 = 2.5;
+/// How much steeper (per 2 px column) snow may lie where its bed falls away down a rounded corner: it clings to it.
+const CLING_SLOPE: f32 = 2.8;
+/// Columns at each end of a window's pile relaxed every step, so snow keeps flowing to the ends and off them.
+const END_RELAX_COLS: usize = 16;
+/// Snow (height units) collected at an end before it drops off as lumps.
+const SPILL_RELEASE: f32 = 0.75;
 const PLOW_FRAC: f32 = 0.15;
 /// Cursor speed (px/s) from which plowed snow starts to fly off as flakes instead of being pushed along.
 const FLING_MIN_SPEED: f32 = 600.0;
@@ -159,59 +159,6 @@ impl CursorDisc {
     }
 }
 
-/// Longest drip (px) of snow down a window's side below its corner.
-const CORNICE_MAX: f32 = 12.0;
-
-/// The lip of snow rolling over a window's corner `(edge_x, base)` and down its side: it bulges out a little past
-/// the edge and drips down the side, continuing the rounded end of the layer (`end_h` thick at the edge). Traced
-/// from the corner down the side and back up to the top of the end column; `outward` is -1 at the left edge, 1 at
-/// the right.
-fn push_cornice(pb: &mut PathBuilder, edge_x: f32, base: f32, end_h: f32, outward: f32) {
-    let (out, drip) = cornice_size(end_h);
-    if drip <= 0.0 {
-        return;
-    }
-    pb.line_to(edge_x, base + drip);
-    pb.quad_to(
-        edge_x + outward * out,
-        base + drip,
-        edge_x + outward * out,
-        base + drip * 0.3,
-    );
-    pb.quad_to(
-        edge_x + outward * out,
-        base - end_h * 0.5,
-        edge_x,
-        base - end_h,
-    );
-}
-
-/// `push_cornice` traced the other way: from the top of the end column over the corner and down the side.
-fn push_cornice_out(pb: &mut PathBuilder, edge_x: f32, base: f32, end_h: f32, outward: f32) {
-    let (out, drip) = cornice_size(end_h);
-    if drip <= 0.0 {
-        return;
-    }
-    pb.quad_to(
-        edge_x + outward * out,
-        base - end_h * 0.5,
-        edge_x + outward * out,
-        base + drip * 0.3,
-    );
-    pb.quad_to(edge_x + outward * out, base + drip, edge_x, base + drip);
-}
-
-/// How far the lip bulges past the edge and how far it drips down the side, for an end `end_h` thick.
-fn cornice_size(end_h: f32) -> (f32, f32) {
-    if end_h < 1.0 {
-        return (0.0, 0.0);
-    }
-    (
-        (end_h * 0.25).clamp(1.0, 4.0),
-        (end_h * 0.8).clamp(2.0, CORNICE_MAX),
-    )
-}
-
 /// Mass-conserving 1-2-1 blur of `heights[lo..=hi]`, `passes` times. The end columns trade snow only with
 /// their neighbours inside the range, so the total stays the same and no column rises above the local maximum.
 fn smooth_range(heights: &mut [f32], lo: usize, hi: usize, passes: usize) {
@@ -238,20 +185,42 @@ fn smooth_range(heights: &mut [f32], lo: usize, hi: usize, passes: usize) {
 }
 
 fn relax_range(heights: &mut [f32], lo: usize, hi: usize, max_slope: f32) -> bool {
-    relax_range_around(heights, lo, hi, max_slope, None, 0)
+    relax_range_around(heights, lo, hi, max_slope, None, &[])
 }
 
-/// `relax_range` around the cursor: snow slides into the columns under it only up to the bottom of the disc.
-/// Within `edge_cols` columns of either end the snow is cohesive and holds slopes `EDGE_COHESION` times steeper,
-/// so a window's snow can end in a rounded edge instead of slumping into a straight slope.
+/// How far (px) the bed under each of `len` 2 px columns of a window's snow drops below the window's top edge: zero
+/// along the edge, following the rounded corners down at both ends.
+fn corner_bed(len: usize) -> Vec<f32> {
+    let span = len as f32 * 2.0;
+    (0..len)
+        .map(|i| {
+            let x = i as f32 * 2.0 + 1.0;
+            let inset = x.min(span - x);
+            if inset >= CORNER_RADIUS {
+                return 0.0;
+            }
+            let u = 1.0 - inset / CORNER_RADIUS;
+            CORNER_RADIUS
+                * (1.0
+                    - (1.0 - u.powf(CORNER_EXPONENT))
+                        .max(0.0)
+                        .powf(1.0 / CORNER_EXPONENT))
+        })
+        .collect()
+}
+
+/// `relax_range` around the cursor: snow slides into the columns under it only up to the bottom of the disc. With a
+/// `bed` (see `corner_bed`) slopes are measured on the snow's surface over it, and snow clings to a bed falling away
+/// down a rounded corner by up to `CLING_SLOPE` more, so it follows the corner down.
 fn relax_range_around(
     heights: &mut [f32],
     lo: usize,
     hi: usize,
     max_slope: f32,
     disc: Option<&CursorDisc>,
-    edge_cols: usize,
+    bed: &[f32],
 ) -> bool {
+    let drop = |i: usize| bed.get(i).copied().unwrap_or(0.0);
     let room = |heights: &[f32], i: usize| {
         disc.and_then(|d| d.limit(i))
             .map_or(f32::MAX, |l| (l - heights[i]).max(0.0))
@@ -269,45 +238,43 @@ fn relax_range_around(
 
     // Sweep 1: left-to-right
     for i in start..end {
-        let max_slope = if i < edge_cols || i + 1 + edge_cols >= len {
-            max_slope * EDGE_COHESION
-        } else {
-            max_slope
-        };
-        let d = heights[i] - heights[i + 1];
-        if d.abs() > max_slope {
-            let m = (d.abs() - max_slope) * 0.5;
-            if heights[i] > heights[i + 1] {
-                let m = m.min(room(heights, i + 1));
-                heights[i] -= m;
-                heights[i + 1] += m;
-            } else {
-                let m = m.min(room(heights, i));
-                heights[i] += m;
-                heights[i + 1] -= m;
-            }
+        let d = (heights[i] - drop(i)) - (heights[i + 1] - drop(i + 1));
+        let fall = drop(i + 1) - drop(i);
+        let ahead = max_slope + fall.clamp(0.0, CLING_SLOPE);
+        let behind = max_slope + (-fall).clamp(0.0, CLING_SLOPE);
+        if d > ahead {
+            let m = ((d - ahead) * 0.5)
+                .min(heights[i])
+                .min(room(heights, i + 1));
+            heights[i] -= m;
+            heights[i + 1] += m;
+        } else if d < -behind {
+            let m = ((-d - behind) * 0.5)
+                .min(heights[i + 1])
+                .min(room(heights, i));
+            heights[i] += m;
+            heights[i + 1] -= m;
         }
     }
 
     // Sweep 2: right-to-left
     for i in (start..end).rev() {
-        let max_slope = if i < edge_cols || i + 1 + edge_cols >= len {
-            max_slope * EDGE_COHESION
-        } else {
-            max_slope
-        };
-        let d = heights[i] - heights[i + 1];
-        if d.abs() > max_slope {
-            let m = (d.abs() - max_slope) * 0.5;
-            if heights[i] > heights[i + 1] {
-                let m = m.min(room(heights, i + 1));
-                heights[i] -= m;
-                heights[i + 1] += m;
-            } else {
-                let m = m.min(room(heights, i));
-                heights[i] += m;
-                heights[i + 1] -= m;
-            }
+        let d = (heights[i] - drop(i)) - (heights[i + 1] - drop(i + 1));
+        let fall = drop(i + 1) - drop(i);
+        let ahead = max_slope + fall.clamp(0.0, CLING_SLOPE);
+        let behind = max_slope + (-fall).clamp(0.0, CLING_SLOPE);
+        if d > ahead {
+            let m = ((d - ahead) * 0.5)
+                .min(heights[i])
+                .min(room(heights, i + 1));
+            heights[i] -= m;
+            heights[i + 1] += m;
+        } else if d < -behind {
+            let m = ((-d - behind) * 0.5)
+                .min(heights[i + 1])
+                .min(room(heights, i));
+            heights[i] += m;
+            heights[i + 1] -= m;
         }
     }
 
@@ -364,8 +331,17 @@ pub struct Pile {
     pub launch: f32,
     /// Upward speed of the window under the pile in the previous step (px/s).
     pub surface_up: f32,
-    /// Snow trimmed off the left and right rounded ends that has not rolled off as a clump yet.
+    /// How far the bed under each column drops below the top edge, see `corner_bed`; empty for floor piles.
+    pub bed: Vec<f32>,
+    /// Snow that slid off the left and right ends and has not dropped off as lumps yet.
     pub spill: [f32; 2],
+}
+
+impl Pile {
+    /// How far the bed under column `i` drops below the pile's base line.
+    fn drop(&self, i: usize) -> f32 {
+        self.bed.get(i).copied().unwrap_or(0.0)
+    }
 }
 
 impl Pile {
@@ -445,47 +421,29 @@ impl Pile {
 
             let run_start_x = self.x_start + start_idx as f32 * 2.0;
             let run_end_x = self.x_start + (end_idx + 1) as f32 * 2.0;
+            // The snow lies on its bed, which follows a window's rounded corners down at its ends.
+            let bed_y = |idx: usize| self.y + self.drop(idx);
+            let top_y = |idx: usize| bed_y(idx) - self.heights[idx];
+            let col_x = |idx: usize| self.x_start + idx as f32 * 2.0 + 1.0;
             let first_x = run_start_x;
-            let first_y = self.y - self.heights[start_idx];
+            let first_y = top_y(start_idx);
 
-            shadow_pb.move_to(run_start_x, self.y + 2.0);
-            shadow_pb.line_to(first_x, first_y + 2.0);
-            for idx in start_idx..=end_idx {
-                let x = self.x_start + idx as f32 * 2.0 + 1.0;
-                let y = self.y - self.heights[idx];
-                shadow_pb.line_to(x, y + 2.0);
+            for (pb, dy) in [(&mut shadow_pb, 2.0), (&mut body_pb, 0.0)] {
+                pb.move_to(run_start_x, bed_y(start_idx) + dy);
+                pb.line_to(first_x, first_y + dy);
+                for idx in start_idx..=end_idx {
+                    pb.line_to(col_x(idx), top_y(idx) + dy);
+                }
+                pb.line_to(run_end_x, bed_y(end_idx) + dy);
+                for idx in (start_idx..=end_idx).rev() {
+                    pb.line_to(col_x(idx), bed_y(idx) + dy);
+                }
+                pb.close();
             }
-            shadow_pb.line_to(run_end_x, self.y + 2.0);
-            shadow_pb.close();
-
-            // At a window's own edge the snow wraps over the corner and hangs a little way down its side, like
-            // a cornice, instead of ending in a vertical cut along the top edge.
-            let at_left_edge = !is_floor_like(owner) && start_idx == 0;
-            let at_right_edge = !is_floor_like(owner) && end_idx + 1 == self.heights.len();
-            body_pb.move_to(run_start_x, self.y);
-            if at_left_edge {
-                let end_h = self.heights[start_idx];
-                push_cornice(&mut body_pb, run_start_x, self.y, end_h, -1.0);
-            }
-            body_pb.line_to(first_x, first_y);
-            for idx in start_idx..=end_idx {
-                let x = self.x_start + idx as f32 * 2.0 + 1.0;
-                let y = self.y - self.heights[idx];
-                body_pb.line_to(x, y);
-            }
-            if at_right_edge {
-                let end_h = self.heights[end_idx];
-                body_pb.line_to(run_end_x, self.y - end_h);
-                push_cornice_out(&mut body_pb, run_end_x, self.y, end_h, 1.0);
-            }
-            body_pb.line_to(run_end_x, self.y);
-            body_pb.close();
 
             top_pb.move_to(first_x, first_y);
             for idx in start_idx..=end_idx {
-                let x = self.x_start + idx as f32 * 2.0 + 1.0;
-                let y = self.y - self.heights[idx];
-                top_pb.line_to(x, y);
+                top_pb.line_to(col_x(idx), top_y(idx));
             }
 
             i = end_idx + 1;
@@ -995,50 +953,36 @@ impl Snow {
         });
     }
 
-    /// Snow sliding off a window's edge: a few clumps roll off the cornice at the corner and down along the
-    /// window's side. `y` is the window's top edge.
+    /// Snow sliding off a window's end, `amount` of it: one to six lumps drop off the edge at `y`, the surface there,
+    /// barely pushed outward, and fall down along the window's side.
     pub fn spawn_curtain(&mut self, edge_x: f32, y: f32, outward: f32, amount: f32) {
-        // Deep snow spills off a window's edges all the time; it may use only a quarter of the extra-flake
-        // budget, so there are always flakes left for snow the cursor throws and for snow falling off a closed
-        // window.
+        // Deep snow spills off a window's edges all the time; it may use only half of the extra-flake budget,
+        // so there are always flakes left for snow the cursor throws and for snow falling off a closed window.
         let extra_count = self.flakes.iter().filter(|f| f.extra).count();
-        if extra_count >= MAX_EXTRA_FLAKES / 4 {
+        if extra_count >= MAX_EXTRA_FLAKES / 2 {
             return;
         }
         let mut rng = rand::thread_rng();
-        let count = ((amount / SNOW_PER_CLUMP).round() as usize).min(6);
+        let count = ((amount * 2.0 / 3.0).round() as usize).clamp(1, 6);
         for _ in 0..count {
-            let r = rng.gen_range(1.2..2.6);
-            let bucket_idx = Self::get_bucket_idx(r);
+            let r = rng.gen_range(1.8..3.0);
             let depth = 0.8;
-            let vy = 40.0 + depth * 100.0;
-            let vx = 0.0;
-            let alpha = 0.85;
-            let sway_phase = rng.gen_range(0.0..std::f32::consts::TAU);
-            let ballistic = rng.gen_range(0.6..0.9);
-
-            // From the cornice at the window's corner, rolling off outward and down along its side.
-            let x = edge_x + outward * rng.gen_range(1.0..4.0);
-            let curtain_y = y + rng.gen_range(-2.0..4.0);
-            let bvx = outward * rng.gen_range(40.0..90.0);
-            let bvy = rng.gen_range(0.0..40.0);
-
             self.flakes.push(Flake {
-                x,
-                y: curtain_y,
-                vx,
-                vy,
-                bvx,
-                bvy,
+                x: edge_x + outward * rng.gen_range(0.75..1.25),
+                y: y + rng.gen_range(0.0..2.0),
+                vx: 0.0,
+                vy: 40.0 + depth * 100.0,
+                bvx: outward * 6.0 + rng.gen_range(-12.0..12.0),
+                bvy: -15.0 + rng.gen_range(-10.0..8.0),
                 r,
-                alpha,
-                sway_phase,
+                alpha: 0.9,
+                sway_phase: rng.gen_range(0.0..std::f32::consts::TAU),
                 depth,
-                bucket_idx,
+                bucket_idx: Self::get_bucket_idx(r),
                 fade: 1.0,
                 fade_target: 1.0,
                 extra: true,
-                ballistic,
+                ballistic: rng.gen_range(1.2..1.6),
                 skip_owner: 0,
                 skip_for: f32::INFINITY,
                 settle: DEFAULT_SETTLE,
@@ -1676,7 +1620,7 @@ impl Snow {
                                 max_c + 4,
                                 2.6,
                                 disc.as_ref(),
-                                EDGE_COHESION_COLS,
+                                &pile.bed,
                             );
                         }
                     }
@@ -1781,6 +1725,9 @@ impl Snow {
                         }
                     }
                     pile.heights = new_heights;
+                    if !is_floor_like(*owner) {
+                        pile.bed = corner_bed(num_cols);
+                    }
                     pile.dirty = true;
                 }
 
@@ -1802,6 +1749,11 @@ impl Snow {
                         cached_shader: None,
                         launch: 0.0,
                         surface_up: 0.0,
+                        bed: if is_floor_like(*owner) {
+                            Vec::new()
+                        } else {
+                            corner_bed(num_cols)
+                        },
                         spill: [0.0; 2],
                     },
                 );
@@ -1976,7 +1928,7 @@ impl Snow {
                             let col_idx = ((flake.x - pile.x_start) / 2.0).floor() as i32;
                             if col_idx >= 0 && (col_idx as usize) < pile.heights.len() {
                                 let h = pile.heights[col_idx as usize];
-                                let mut surface_y = pile.y - h;
+                                let mut surface_y = pile.y + pile.drop(col_idx as usize) - h;
                                 let mut land_limit = seg.y + 10.0;
                                 if is_floor_like(seg.owner) && h > 0.0 {
                                     // If the base of this pile is covered by a window, the pile is not visible here:
@@ -2070,11 +2022,7 @@ impl Snow {
                             touched_max + 4,
                             MAX_SLOPE,
                             disc.as_ref(),
-                            if is_floor_like(land_seg_owner) {
-                                0
-                            } else {
-                                EDGE_COHESION_COLS
-                            },
+                            &pile.bed,
                         );
                         pile.dirty = true;
                     }
@@ -2199,72 +2147,68 @@ impl Snow {
             let full_left = data.full_left;
             let full_right = data.full_right;
             let h_cap = Self::hard_cap(height_limit, *owner, pile.y);
-            let mut spill_flakes_count = 0;
             let mut pile_modified = false;
             let mut min_c = usize::MAX;
             let mut max_c = 0;
             let num_cols = pile.heights.len();
-            // Each end of the layer is rounded like a quarter ellipse, about a third as wide as the layer is thick
-            // (up to EDGE_ROUND_MAX), from the snow just inside the edge down to the edge; the cornice drawn over
-            // the corner continues the curve.
-            let inner = |from_left: bool| {
-                let n = num_cols.min(EDGE_COHESION_COLS + 2);
-                let cols = (EDGE_COHESION_COLS - 2).min(n.saturating_sub(1))..n;
-                let k = cols.len().max(1) as f32;
-                let sum: f32 = cols
-                    .map(|c| pile.heights[if from_left { c } else { num_cols - 1 - c }])
-                    .sum();
-                sum / k
-            };
-            let (left_h, right_h) = (inner(true), inner(false));
-            let round_cap = |h_in: f32, d: f32| {
-                let r = (h_in * EDGE_ROUND_SHARE).clamp(3.0, EDGE_ROUND_MAX);
-                if d >= r {
-                    f32::MAX
-                } else {
-                    let t = 1.0 - d / r;
-                    h_in * (1.0 - t * t).sqrt()
-                }
-            };
+            if num_cols < 2 {
+                continue;
+            }
 
             for i in 0..num_cols {
-                let h = pile.heights[i];
-                if h <= 0.0 {
-                    continue;
-                }
-                let col_x = pile.x_start + i as f32 * 2.0 + 1.0;
-                let left_dist = (col_x - full_left).abs();
-                let right_dist = (full_right - col_x).abs();
-
-                let rounded = round_cap(left_h, left_dist).min(round_cap(right_h, right_dist));
-                let cap = rounded.min(h_cap);
-                if h > cap {
-                    pile.heights[i] = cap;
+                if pile.heights[i] > h_cap {
+                    pile.heights[i] = h_cap;
                     pile_modified = true;
                     min_c = min_c.min(i);
                     max_c = max_c.max(i);
-                    // Snow pushed past the rounded edge slides off it, collected until there is a clump's worth.
-                    if rounded < h_cap {
-                        pile.spill[usize::from(left_dist >= right_dist)] += h - cap;
-                    }
                 }
-            }
-            for (side, edge_x, outward) in [(0, full_left, -1.0), (1, full_right, 1.0)] {
-                while pile.spill[side] >= SNOW_PER_CLUMP && spill_flakes_count < 24 {
-                    pile.spill[side] -= SNOW_PER_CLUMP;
-                    spill_flakes_count += 1;
-                    self.scratch_curtain_actions
-                        .push((edge_x, pile.y, outward, SNOW_PER_CLUMP));
-                }
-                // A backlog past what can roll off soon is let go, so it does not pour off long after.
-                pile.spill[side] = pile.spill[side].min(SNOW_PER_CLUMP * 8.0);
             }
 
-            // The trimmed columns can sit at both edges, so this relax may span the whole pile: keep it off the
-            // cursor too.
+            // Snow keeps flowing to the ends, down the rounded corners. The end column stands at most a slope's
+            // step above the bare edge beyond it; what slides past it is collected and drops off as lumps. None of
+            // this moves snow across the cursor.
             let disc = self
                 .cursor
                 .and_then(|cursor| CursorDisc::new(&pile.heights, pile.x_start, pile.y, cursor));
+            let ends = END_RELAX_COLS.min(num_cols - 1);
+            for (lo, hi) in [(0, ends), (num_cols - 1 - ends, num_cols - 1)] {
+                if relax_range_around(
+                    &mut pile.heights,
+                    lo,
+                    hi,
+                    MAX_SLOPE,
+                    disc.as_ref(),
+                    &pile.bed,
+                ) {
+                    pile.dirty = true;
+                }
+            }
+            for (side, end) in [(0, 0), (1, num_cols - 1)] {
+                let held = disc.as_ref().is_some_and(|d| d.limit(end).is_some());
+                let h = pile.heights[end];
+                if !held && h > MAX_SLOPE + 0.01 {
+                    let slid = (h - MAX_SLOPE) * 0.5;
+                    pile.heights[end] -= slid;
+                    pile.spill[side] += slid;
+                    pile.dirty = true;
+                }
+                if pile.spill[side] >= SPILL_RELEASE {
+                    let (edge_x, outward) = if side == 0 {
+                        (full_left, -1.0)
+                    } else {
+                        (full_right, 1.0)
+                    };
+                    let surface_y = pile.y + pile.drop(end) - pile.heights[end];
+                    self.scratch_curtain_actions.push((
+                        edge_x,
+                        surface_y,
+                        outward,
+                        pile.spill[side],
+                    ));
+                    pile.spill[side] = 0.0;
+                }
+            }
+
             if pile_modified
                 && relax_range_around(
                     &mut pile.heights,
@@ -2272,7 +2216,7 @@ impl Snow {
                     max_c + 4,
                     MAX_SLOPE,
                     disc.as_ref(),
-                    EDGE_COHESION_COLS,
+                    &pile.bed,
                 )
             {
                 pile.dirty = true;
@@ -3318,7 +3262,7 @@ mod tests {
         }
         let in_air = s.flakes.iter().filter(|f| f.extra).count();
         assert!(
-            in_air <= MAX_EXTRA_FLAKES / 4 + 10,
+            in_air <= MAX_EXTRA_FLAKES / 2 + 10,
             "{in_air} spilled flakes in the air"
         );
         let before = s.flakes.len();
@@ -3409,56 +3353,55 @@ mod tests {
     }
 
     #[test]
-    fn a_window_layer_ends_in_a_rounded_edge() {
+    fn window_snow_slides_off_its_rounded_corners_in_lumps() {
         let mut s = Snow::new(1200.0, 900.0, 2500);
         s.strength = 2.0;
         let segs = [seg(Some(7), 200.0, 1000.0, 500.0)];
         s.update(0.0, &segs);
-        for _ in 0..1200 {
+        let mut lumps = Vec::new();
+        for f in 0..1500 {
+            let before = s.flakes.len();
             s.update(1.0 / 60.0, &segs);
+            if f > 600 {
+                lumps.extend(
+                    s.flakes[before.min(s.flakes.len())..]
+                        .iter()
+                        .filter(|f| f.extra)
+                        .map(|f| (f.x, f.bvx)),
+                );
+            }
         }
-        let hs = &s.piles[&Some(7)].heights;
-        let n = hs.len();
-        for ends in [
-            [hs[0], hs[1], hs[2], hs[3], hs[6]],
-            [hs[n - 1], hs[n - 2], hs[n - 3], hs[n - 4], hs[n - 7]],
-        ] {
-            // Convex like a ledge of snow: steep right at the edge, flattening out inward, not a straight ramp.
+        // Snow keeps sliding off both ends, each lump dropping off the edge with barely a push outward.
+        assert!(lumps.iter().filter(|&&(x, _)| x < 200.0).count() > 20);
+        assert!(lumps.iter().filter(|&&(x, _)| x > 1000.0).count() > 20);
+        assert!(lumps
+            .iter()
+            .all(|&(x, vx)| (x - 200.0).abs().min((x - 1000.0).abs()) < 2.0 && vx.abs() < 20.0));
+        // The end column stands at most about a slope's step high; the layer rises inward from it.
+        let p = &s.piles[&Some(7)];
+        let n = p.heights.len();
+        for (end, inner) in [(0, 8), (n - 1, n - 9)] {
             assert!(
-                ends[0] > 2.0,
-                "the layer thins out to {} at the edge",
-                ends[0]
+                p.heights[end] < MAX_SLOPE * 1.5,
+                "end column {}",
+                p.heights[end]
             );
-            assert!(
-                ends[1] - ends[0] > ends[3] - ends[2],
-                "not rounded: {ends:?}"
-            );
-            assert!(ends[4] > ends[0] * 1.5, "no shoulder: {ends:?}");
+            assert!(p.heights[inner] > p.heights[end] * 3.0);
         }
     }
 
     #[test]
-    fn snow_rolls_off_a_window_corner_down_its_side() {
-        let mut s = Snow::new(1200.0, 900.0, 0);
-        s.spawn_curtain(1000.0, 480.0, 1.0, 6.0);
-        s.spawn_curtain(200.0, 480.0, -1.0, 6.0);
-        let clumps: Vec<_> = s.flakes.iter().filter(|f| f.extra).collect();
-        assert!(clumps.len() >= 4 && clumps.len() <= 12);
-        for f in &clumps {
-            let outward = if f.x > 600.0 { 1.0 } else { -1.0 };
-            // Off the corner, outward and down along the side.
-            assert!(f.bvx * outward >= 40.0 && f.bvy >= 0.0 && f.ballistic > 0.0);
-            assert!((f.x - if outward > 0.0 { 1000.0 } else { 200.0 }) * outward >= 1.0);
-        }
-    }
-
-    #[test]
-    fn window_snow_wraps_over_the_corners() {
+    fn window_snow_lies_down_its_rounded_corners() {
         let mut s = Snow::new(1200.0, 900.0, 0);
         let segs = [seg(Some(7), 200.0, 1000.0, 500.0)];
         s.update(0.0, &segs);
+        let bed = &s.piles[&Some(7)].bed;
+        let n = bed.len();
+        // The bed follows the window's rounded corners down at both ends and is flat between them.
+        assert!(bed[0] > 2.0 && bed[n - 1] > 2.0 && bed[0] <= CORNER_RADIUS);
+        assert!(bed[0] > bed[1] && bed[n / 2] == 0.0);
         for h in s.piles.get_mut(&Some(7)).unwrap().heights.iter_mut() {
-            *h = 16.0;
+            *h = 2.0;
         }
         s.piles.get_mut(&Some(7)).unwrap().dirty = true;
         s.update(0.0, &segs);
@@ -3467,62 +3410,14 @@ mod tests {
             .as_ref()
             .unwrap()
             .bounds();
-        // Just past both corners and down the sides, below the window's top edge.
-        assert!(body.left() < 199.5 && body.right() > 1000.5, "{body:?}");
-        assert!(body.bottom() > 503.0, "{body:?}");
-
-        // The ground has no corners to wrap.
-        let mut g = Snow::new(1200.0, 900.0, 0);
-        let gsegs = [seg(ground_owner(0), 0.0, 1200.0, 900.0)];
-        g.update(0.0, &gsegs);
-        for h in g
-            .piles
-            .get_mut(&ground_owner(0))
-            .unwrap()
-            .heights
-            .iter_mut()
-        {
-            *h = 8.0;
-        }
-        g.piles.get_mut(&ground_owner(0)).unwrap().dirty = true;
-        g.update(0.0, &gsegs);
-        let gb = g.piles[&ground_owner(0)]
-            .cached_body_path
-            .as_ref()
-            .unwrap()
-            .bounds();
-        assert!(gb.bottom() <= 900.0 && gb.left() >= 0.0, "{gb:?}");
-    }
-
-    #[test]
-    fn snow_keeps_rolling_off_the_corners_while_it_snows() {
-        let mut s = Snow::new(1200.0, 900.0, 2500);
-        s.strength = 2.0;
-        let segs = [seg(Some(7), 200.0, 1000.0, 500.0)];
-        s.update(0.0, &segs);
-        // Clumps beside either side of the window, below its top edge, counted frame by frame.
-        let beside = |s: &Snow| {
-            s.flakes
-                .iter()
-                .filter(|f| {
-                    f.extra
-                        && (f.x < 200.0 || f.x > 1000.0)
-                        && (f.x - 200.0).abs().min((f.x - 1000.0).abs()) < 40.0
-                        && (500.0..560.0).contains(&f.y)
-                })
-                .count()
-        };
-        let mut total = 0;
-        for f in 0..1500 {
-            s.update(1.0 / 60.0, &segs);
-            if f >= 600 {
-                total += beside(&s);
-            }
-        }
-        let average = total as f32 / 900.0;
         assert!(
-            average >= 3.0,
-            "only {average} clumps rolling off at a time"
+            body.bottom() > 502.0,
+            "the snow does not go down the corners: {body:?}"
         );
+        // Floor piles have no corners.
+        assert!(s
+            .piles
+            .values()
+            .all(|p| p.bed.is_empty() || p.bed.len() == n));
     }
 }
