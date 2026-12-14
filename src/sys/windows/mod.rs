@@ -13,14 +13,20 @@ use crate::app::AppState;
 use crate::geometry::{Monitor, WinRect, WindowInfo};
 use crate::sys::{Backend, ScreenBounds, WindowId, DEFAULT_REFRESH_RATE};
 use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use ::windows::Win32::Graphics::Dwm::DwmFlush;
-use ::windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+use ::windows::Win32::Graphics::Dwm::{
+    DwmFlush, DwmGetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
+};
+use ::windows::Win32::Graphics::Gdi::{
+    EnumDisplaySettingsW, MonitorFromPoint, DEVMODEW, ENUM_CURRENT_SETTINGS,
+    MONITOR_DEFAULTTOPRIMARY,
+};
 use ::windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use ::windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL,
 };
 use ::windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    MDT_EFFECTIVE_DPI,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetCursorPos, PostMessageW, SetWindowPos, ShowWindow, HWND_TOPMOST,
@@ -41,7 +47,12 @@ pub struct WindowsBackend {
     overlay_visible: Option<bool>,
     /// When the overlay last checked that no other window covers it.
     top_checked: Instant,
+    /// Whether the system rounds window corners (Windows 11).
+    rounded_corners: bool,
 }
+
+/// Radius (px at 100% scaling) of Windows 11's rounded window corners.
+const WINDOW_CORNER_RADIUS: f32 = 8.0;
 
 /// How often the overlay checks that it is still above all other windows.
 const TOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
@@ -73,6 +84,18 @@ impl Backend for WindowsBackend {
         tracker::init();
         let tray_thread = Some(tray::spawn_tray_thread(state.clone()));
         let overlay = overlay::Overlay::new();
+        // Only Windows 11 knows the corner preference attribute; Windows 10 draws square corners.
+        let mut preference = DWM_WINDOW_CORNER_PREFERENCE::default();
+        // SAFETY: the overlay window is alive and the buffer is a DWM_WINDOW_CORNER_PREFERENCE of the size passed.
+        let rounded_corners = unsafe {
+            DwmGetWindowAttribute(
+                overlay.hwnd(),
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &mut preference as *mut _ as *mut c_void,
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            )
+            .is_ok()
+        };
         Self {
             state,
             overlay,
@@ -80,6 +103,7 @@ impl Backend for WindowsBackend {
             high_priority: false,
             overlay_visible: None,
             top_checked: Instant::now(),
+            rounded_corners,
         }
     }
 
@@ -184,6 +208,20 @@ impl Backend for WindowsBackend {
 
     fn wait_vsync(&self) -> bool {
         unsafe { DwmFlush().is_ok() }
+    }
+
+    fn corner_radius(&self) -> f32 {
+        if !self.rounded_corners {
+            return 0.0;
+        }
+        let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+        // SAFETY: the primary monitor always exists; the out pointers are valid u32s.
+        let ok = unsafe {
+            let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+        };
+        let scale = if ok { dpi_x as f32 / 96.0 } else { 1.0 };
+        WINDOW_CORNER_RADIUS * scale
     }
 
     fn refresh_rate(&self) -> u32 {

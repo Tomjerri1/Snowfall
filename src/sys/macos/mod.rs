@@ -64,6 +64,26 @@ impl MacBackend {
     }
 }
 
+/// Corner radius of the running macOS's windows, from the Darwin kernel version (`uname -r`), read once.
+fn system_corner_radius() -> f32 {
+    static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *RADIUS.get_or_init(|| {
+        let release = std::process::Command::new("uname")
+            .arg("-r")
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .unwrap_or_default();
+        let major = release
+            .trim()
+            .split('.')
+            .next()
+            .and_then(|m| m.parse().ok())
+            .unwrap_or(24);
+        crate::sys::mac_corner_radius(major)
+    })
+}
+
 impl Backend for MacBackend {
     fn start(state: Arc<AppState>) -> Self {
         let mtm = MainThreadMarker::new()
@@ -96,6 +116,11 @@ impl Backend for MacBackend {
 
     fn bounds(&self) -> ScreenBounds {
         self.overlay.bounds()
+    }
+
+    fn corner_radius(&self) -> f32 {
+        // The overlay has one pixel per point.
+        system_corner_radius()
     }
 
     fn monitors(&self) -> Vec<Monitor> {
