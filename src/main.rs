@@ -18,6 +18,12 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use sys::{Backend, PlatformBackend, ScreenBounds};
 
+/// How far ahead (in seconds of drag velocity) the snow on a dragged window is drawn, to hide presentation latency.
+/// On Windows the overlay and the dragged window reach the screen in the same DWM frame (verified with Desktop
+/// Duplication captures), so any lead makes the snow run ahead at steady speed and trail behind on turns and stops.
+#[cfg(windows)]
+const LATENCY_COMP: f32 = 0.0;
+#[cfg(not(windows))]
 const LATENCY_COMP: f32 = 0.025;
 /// How often the display refresh rate is re-read in the "Auto" frame-rate mode.
 const REFRESH_RATE_RECHECK: Duration = Duration::from_secs(2);
