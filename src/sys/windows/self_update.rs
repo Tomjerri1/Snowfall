@@ -90,6 +90,10 @@ fn download_and_run(tag: &str) -> Result<(), String> {
     } else {
         "/MERGETASKS=!autostart"
     };
+    // Update this copy, wherever it is, not whichever install of the app the installer remembers last.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut dir_arg = std::ffi::OsString::from("/DIR=");
+    dir_arg.push(exe.parent().ok_or("no install directory")?.as_os_str());
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     std::process::Command::new(&file)
         .args([
@@ -99,6 +103,7 @@ fn download_and_run(tag: &str) -> Result<(), String> {
             "/RELAUNCH=1",
             autostart,
         ])
+        .arg(&dir_arg)
         .creation_flags(DETACHED_PROCESS)
         .spawn()
         .map_err(|e| e.to_string())?;
