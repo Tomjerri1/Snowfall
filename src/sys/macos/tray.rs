@@ -1,5 +1,5 @@
-//! Status bar item. Like the Windows tray, its menu has Settings..., Pause, Stop, Clear and Quit; the settings
-//! themselves are in the settings window.
+//! Status bar item. Like the Windows tray, a left click opens the settings window and a right click the menu:
+//! Settings..., Pause, Stop, Clear and Quit.
 //!
 //! Built once with `tray-icon`; the check marks are re-synced from `AppState` after every click and twice a second.
 
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem,
 };
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const SYNC_INTERVAL: Duration = Duration::from_millis(500);
 /// Menu bar icons are about 22 points tall; this is the @2x size.
@@ -65,6 +65,8 @@ impl TrayUi {
             .map_err(|e| e.to_string())?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            // The menu opens on a right click; a left click opens the settings window, as on Windows.
+            .with_menu_on_left_click(false)
             .with_tooltip("Snowfall")
             .with_icon(icon)
             .build()
@@ -82,8 +84,19 @@ impl TrayUi {
         Ok(ui)
     }
 
-    /// Handles menu clicks and refreshes the check marks. Call on the main thread, regularly.
+    /// Handles clicks on the icon and in the menu, and refreshes the check marks. Call on the main thread,
+    /// regularly.
     pub fn poll(&mut self) {
+        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                self.run(Action::Settings);
+            }
+        }
         let mut clicked = false;
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if let Some(action) = self.actions.get(&event.id).copied() {
