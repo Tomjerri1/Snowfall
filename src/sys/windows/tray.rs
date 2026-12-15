@@ -115,6 +115,15 @@ unsafe extern "system" fn tray_wnd_proc(
             LRESULT(0)
         }
         WM_CLOSE | WM_DESTROY => {
+            // The window is top-level, so `taskkill` may send its WM_CLOSE here: end the whole app, not only the
+            // tray. When the app is already quitting this changes nothing.
+            if msg == WM_CLOSE {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+                if ptr != 0 {
+                    let state = &*(ptr as *const Arc<AppState>);
+                    state.quit.store(true, Ordering::Relaxed);
+                }
+            }
             PostQuitMessage(0);
             LRESULT(0)
         }
