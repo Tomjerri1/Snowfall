@@ -89,7 +89,7 @@ Settings are saved automatically and restored on the next start (Pause and Stop 
 
 ## Privacy
 
-Snowfall collects no data and makes no network connections on its own. It only reads window positions locally to find where snow can land (on Windows also window titles, to skip untitled helper windows). The one exception is **Check for updates**, in the settings window on Windows and in the tray menu on Linux and macOS: when you use it, Snowfall sends a single request to the GitHub API (api.github.com) to read the version number of the latest release. If a newer one is found and Snowfall was installed with the installer, **Update now** downloads that release's installer and its checksum from GitHub (github.com, which redirects to its download server), checks the file, and runs it. Nothing else is sent.
+Snowfall collects no data and makes no network connections on its own. It only reads window positions locally to find where snow can land (on Windows also window titles, to skip untitled helper windows). The one exception is **Check for updates**, in the settings window on Windows and in the tray menu on Linux and macOS: when you use it, Snowfall sends a single request to the GitHub API (api.github.com) to read the version number of the latest release. If a newer one is found and Snowfall was installed with the installer, **Update now** downloads that release's installer and its signature from GitHub (github.com, which redirects to its download server), checks that the installer is signed with the project's key, and runs it. Nothing else is sent.
 
 ## License
 
