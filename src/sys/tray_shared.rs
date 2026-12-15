@@ -1,4 +1,6 @@
 //! Pieces shared by the tray menus of the Unix backends: setting presets and the icon.
+// The presets are only used by the macOS menu until it gets the settings window too.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 /// `(label, value)` presets for a setting. The one closest to the current value is shown as selected.
 pub type Presets = &'static [(&'static str, usize)];

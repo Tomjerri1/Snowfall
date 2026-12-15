@@ -44,11 +44,14 @@ global-hotkey = "0.10"
 [target.'cfg(unix)'.dependencies]
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 sha2 = { version = "0.10", default-features = false }
+# Text in the settings window on Linux and macOS, drawn with tiny-skia (Windows draws it with GDI).
+ab_glyph = "0.2"
 
-# On Windows only for tests, which check BCrypt and p256 agree.
+# On Windows only for tests, which check BCrypt and p256 agree, and render the Linux/macOS settings window.
 [dev-dependencies]
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 sha2 = { version = "0.10", default-features = false }
+ab_glyph = "0.2"
 
 [build-dependencies]
 winresource = "0.1"

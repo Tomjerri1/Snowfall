@@ -51,6 +51,8 @@ struct Inner {
 pub struct Tracker {
     c: Arc<Conn>,
     own: Window,
+    /// Snowfall's settings window, 0 until it exists. Like the overlay, it never carries snow.
+    settings: std::sync::atomic::AtomicU32,
     inner: Mutex<Inner>,
 }
 
@@ -68,11 +70,18 @@ impl Tracker {
         Ok(Self {
             c,
             own,
+            settings: std::sync::atomic::AtomicU32::new(0),
             inner: Mutex::new(Inner {
                 dirty: true,
                 ..Default::default()
             }),
         })
+    }
+
+    /// Leaves Snowfall's own settings window out of the windows snow lands on.
+    pub fn ignore_settings_window(&self, window: Window) {
+        self.settings
+            .store(window, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -184,7 +193,8 @@ impl Tracker {
         current_desktop: Option<u32>,
     ) -> Result<(WinRect, Outset), &'static str> {
         let a = &self.c.atoms;
-        if window == self.own {
+        if window == self.own || window == self.settings.load(std::sync::atomic::Ordering::Relaxed)
+        {
             return Err("own");
         }
 
