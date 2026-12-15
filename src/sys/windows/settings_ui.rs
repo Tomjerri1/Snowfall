@@ -1004,6 +1004,8 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
             format!("Update available: {}", tag)
         }
         4 => "Check failed".to_string(),
+        crate::update::STATE_DOWNLOADING => "Downloading update...".to_string(),
+        crate::update::STATE_UPDATE_FAILED => "Update failed".to_string(),
         _ => "".to_string(),
     };
     if !status_str.is_empty() {
@@ -1022,10 +1024,13 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
     FillRect(hdc, &u_sys, u_brush);
     let _ = DeleteObject(HGDIOBJ(u_brush.0));
     let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
-    let update_btn_str = if update_state_val == 3 {
-        "Download update"
-    } else {
-        "Check for updates"
+    let update_btn_str = match update_state_val {
+        // An installed copy updates itself; one unpacked from the zip opens the release page.
+        3 if super::self_update::is_installed() => "Update now",
+        3 => "Download update",
+        crate::update::STATE_DOWNLOADING => "Downloading...",
+        crate::update::STATE_UPDATE_FAILED => "Open download page",
+        _ => "Check for updates",
     };
     SelectObject(hdc, hfont_normal);
     draw_text_str(
@@ -1040,6 +1045,17 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
     SelectObject(hdc, old_font);
     let _ = DeleteObject(HGDIOBJ(hfont_normal.0));
     let _ = DeleteObject(HGDIOBJ(hfont_bold.0));
+}
+
+/// Redraws the settings window, if open, from any thread.
+fn repaint_settings() {
+    let hwnd_val = SETTINGS_HWND.load(Ordering::Acquire);
+    if hwnd_val != 0 {
+        let hwnd = HWND(hwnd_val as *mut std::ffi::c_void);
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
 }
 
 fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
@@ -1123,7 +1139,19 @@ fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
     let ur = update_btn_rect();
     if x >= ur.left && x <= ur.right && y >= ur.top && y <= ur.bottom {
         let update_state = state.update_state.load(Ordering::Relaxed);
-        if update_state == 3 {
+        let installed = super::self_update::is_installed();
+        if update_state == crate::update::STATE_DOWNLOADING {
+            // Already on its way.
+        } else if update_state == crate::update::STATE_AVAILABLE && installed {
+            let tag = state
+                .update_tag
+                .lock()
+                .map(|l| l.clone())
+                .unwrap_or_default();
+            super::self_update::start(state, tag, repaint_settings);
+        } else if update_state == crate::update::STATE_AVAILABLE
+            || update_state == crate::update::STATE_UPDATE_FAILED
+        {
             unsafe {
                 let _ = windows::Win32::UI::Shell::ShellExecuteW(
                     HWND(std::ptr::null_mut()),
@@ -1135,15 +1163,7 @@ fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
                 );
             }
         } else if update_state != crate::update::STATE_CHECKING {
-            crate::update::start_check(state, || {
-                let hwnd_val = SETTINGS_HWND.load(Ordering::Acquire);
-                if hwnd_val != 0 {
-                    let hwnd = HWND(hwnd_val as *mut std::ffi::c_void);
-                    unsafe {
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
-                }
-            });
+            crate::update::start_check(state, repaint_settings);
         }
         return true;
     }

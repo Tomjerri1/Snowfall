@@ -125,6 +125,10 @@ pub const STATE_CHECKING: usize = 1;
 pub const STATE_UP_TO_DATE: usize = 2;
 pub const STATE_AVAILABLE: usize = 3;
 pub const STATE_FAILED: usize = 4;
+/// Windows: the new installer is being downloaded.
+pub const STATE_DOWNLOADING: usize = 5;
+/// Windows: downloading or starting the new installer failed.
+pub const STATE_UPDATE_FAILED: usize = 6;
 
 /// Checks for a newer release on a background thread and records the outcome in `state.update_state`
 /// (and the new tag in `state.update_tag`). `done` runs on that thread when the check has finished.
