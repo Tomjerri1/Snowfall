@@ -20,13 +20,6 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use sys::{Backend, PlatformBackend, ScreenBounds};
 
-/// How far ahead (in seconds of drag velocity) the snow on a dragged window is drawn, to hide presentation latency.
-/// On Windows the overlay and the dragged window reach the screen in the same DWM frame (verified with Desktop
-/// Duplication captures), so any lead makes the snow run ahead at steady speed and trail behind on turns and stops.
-#[cfg(windows)]
-const LATENCY_COMP: f32 = 0.0;
-#[cfg(not(windows))]
-const LATENCY_COMP: f32 = 0.025;
 /// The least time a dragged window must stay put to count as stopped; a window whose position updates less often
 /// must stay put 1.2 times its usual gap between updates.
 const DRAG_STOP_AFTER: Duration = Duration::from_millis(12);
@@ -165,9 +158,6 @@ fn main() {
     let mut smoothed_vel: (f32, f32) = (0.0, 0.0);
     let mut last_all_refresh = Instant::now();
     let mut was_dragging = false;
-    let mut ease_start_time: Option<Instant> = None;
-    let mut saved_comp: (f32, f32) = (0.0, 0.0);
-    let mut last_moving_hwnd: isize = 0;
 
     let mut win_rects: Vec<(isize, tiny_skia::Rect)> = Vec::new();
     let mut refresh_hz = backend.refresh_rate();
@@ -250,10 +240,6 @@ fn main() {
             snow.draw(&mut pixmap, &win_rects);
             backend.present();
             continue;
-        }
-
-        if is_dragging {
-            last_moving_hwnd = moving_hwnd;
         }
 
         for hwnd in backend.take_minimized() {
@@ -397,7 +383,6 @@ fn main() {
             snow.set_dragged(Some((moving_hwnd, -smoothed_vel.1)));
 
             was_dragging = true;
-            ease_start_time = None;
 
             if last_all_refresh.elapsed() >= Duration::from_millis(100) {
                 last_all_refresh = Instant::now();
@@ -408,14 +393,6 @@ fn main() {
             snow.set_dragged(None);
 
             if was_dragging {
-                let speed_sq = smoothed_vel.0 * smoothed_vel.0 + smoothed_vel.1 * smoothed_vel.1;
-                let speed = speed_sq.sqrt();
-                if speed > 50.0 {
-                    saved_comp = (smoothed_vel.0 * LATENCY_COMP, smoothed_vel.1 * LATENCY_COMP);
-                } else {
-                    saved_comp = (0.0, 0.0);
-                }
-                ease_start_time = Some(Instant::now());
                 was_dragging = false;
                 smoothed_vel = (0.0, 0.0);
             }
@@ -442,53 +419,13 @@ fn main() {
 
         let tracker_duration = tracker_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
 
-        let mut lead_x = smoothed_vel.0 * LATENCY_COMP;
-        let mut lead_y = smoothed_vel.1 * LATENCY_COMP;
-        let lead_len = (lead_x * lead_x + lead_y * lead_y).sqrt();
-        if lead_len > 60.0 {
-            lead_x = (lead_x / lead_len) * 60.0;
-            lead_y = (lead_y / lead_len) * 60.0;
-        }
-        let comp_offset = if is_dragging {
-            (lead_x, lead_y)
-        } else if let Some(start) = ease_start_time {
-            let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
-            if elapsed_ms < 100.0 {
-                let factor = (1.0 - elapsed_ms / 100.0).max(0.0);
-                (saved_comp.0 * factor, saved_comp.1 * factor)
-            } else {
-                ease_start_time = None;
-                saved_comp = (0.0, 0.0);
-                last_moving_hwnd = 0;
-                (0.0, 0.0)
-            }
-        } else {
-            (0.0, 0.0)
-        };
-
-        if segments_rebuilt || flags_changed || is_dragging || ease_start_time.is_some() {
-            let segments_windows = if is_dragging || ease_start_time.is_some() {
-                let mut temp_wins = cached_windows.clone();
-                let target_hwnd = if is_dragging {
-                    moving_hwnd
-                } else {
-                    last_moving_hwnd
-                };
-                if target_hwnd != 0 {
-                    if let Some(win) = temp_wins.iter_mut().find(|w| w.hwnd == target_hwnd) {
-                        win.rect.left = (win.rect.left as f32 + comp_offset.0).round() as i32;
-                        win.rect.top = (win.rect.top as f32 + comp_offset.1).round() as i32;
-                        win.rect.right = (win.rect.right as f32 + comp_offset.0).round() as i32;
-                        win.rect.bottom = (win.rect.bottom as f32 + comp_offset.1).round() as i32;
-                    }
-                }
-                temp_wins
-            } else {
-                cached_windows.clone()
-            };
-
+        // The snow on a dragged window is drawn where the window is now, with no lead: the overlay and the window
+        // reach the screen in the same frame. Measured on Windows (Desktop Duplication captures) and on Linux (window
+        // position at each present while dragging); a 25 ms lead made the snow run about 20 ms ahead at steady speed
+        // and trail behind on turns and stops.
+        if segments_rebuilt || flags_changed || is_dragging {
             cached_segments = build_local_segments(
-                &segments_windows,
+                &cached_windows,
                 &backend.monitors(),
                 bounds,
                 Accumulate {
