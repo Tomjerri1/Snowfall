@@ -1,0 +1,302 @@
+//! The settings window on macOS: a small titled window whose layer shows `SettingsView`'s pixels, with a view that
+//! passes the mouse on. Everything runs on the main thread with the render loop, which pumps AppKit's events.
+
+use super::screens::Layout;
+use crate::app::AppState;
+use crate::settings_view::{to_bgra, Actions, Fonts, SettingsView, CLIENT_HEIGHT, CLIENT_WIDTH};
+use crate::tile_icons::animation_time;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSApplication, NSBackingStoreType, NSEvent, NSFloatingWindowLevel, NSResponder, NSScreen,
+    NSView, NSWindow, NSWindowStyleMask,
+};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
+    CGImageAlphaInfo, CGImageByteOrderInfo,
+};
+use objc2_foundation::{ns_string, NSObject, NSPoint, NSRect, NSSize};
+use objc2_quartz_core::CATransaction;
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How often the open window is redrawn anyway, for changes made elsewhere (menu, update check, autostart).
+const REFRESH: Duration = Duration::from_millis(250);
+/// How often it is redrawn while the tiles' snowfall runs (15 frames a second).
+const ANIMATION: Duration = Duration::from_millis(66);
+
+#[derive(Clone, Copy)]
+enum Mouse {
+    Down(f64, f64),
+    /// Only the x matters: sliders are horizontal.
+    Dragged(f64),
+    Up,
+}
+
+thread_local! {
+    /// Mouse events the view received, for the window to handle on the next frame.
+    static MOUSE: RefCell<Vec<Mouse>> = const { RefCell::new(Vec::new()) };
+}
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements beyond being used on the main thread, and this class has no
+    // Drop.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SnowfallSettingsView"]
+    struct MouseView;
+
+    impl MouseView {
+        /// Top-left origin, like the layout.
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        /// A click on the window while another app is active already works the control.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let p = self.point(event);
+            MOUSE.with(|m| m.borrow_mut().push(Mouse::Down(p.x, p.y)));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            let p = self.point(event);
+            MOUSE.with(|m| m.borrow_mut().push(Mouse::Dragged(p.x)));
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _event: &NSEvent) {
+            MOUSE.with(|m| m.borrow_mut().push(Mouse::Up));
+        }
+    }
+);
+
+impl MouseView {
+    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSView's designated initializer with a valid frame.
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    /// The event's position in the view, in points from its top-left corner.
+    fn point(&self, event: &NSEvent) -> NSPoint {
+        self.convertPoint_fromView(event.locationInWindow(), None)
+    }
+}
+
+fn macos_actions() -> Actions {
+    Actions {
+        autostart: crate::sys::unix_autostart::is_enabled,
+        set_autostart: crate::sys::unix_autostart::set_enabled,
+        start_update: crate::sys::unix_update::start,
+        open_url: |url| {
+            let _ = std::process::Command::new("open").arg(url).spawn();
+        },
+    }
+}
+
+pub struct SettingsWindow {
+    mtm: MainThreadMarker,
+    window: Retained<NSWindow>,
+    view: Retained<MouseView>,
+    settings: SettingsView,
+    actions: Actions,
+    /// Pixels per point of the screen the window was last drawn on.
+    scale: f64,
+    /// Draws into `buf`; kept alive for as long as `buf` is, and remade when the size changes.
+    bitmap: Option<(CFRetained<CGContext>, Vec<u8>, u32, u32)>,
+    dirty: bool,
+    drawn: Instant,
+}
+
+impl SettingsWindow {
+    /// Creates the window, hidden.
+    pub fn new(mtm: MainThreadMarker) -> Result<Self, String> {
+        let size = NSSize::new(CLIENT_WIDTH as f64, CLIENT_HEIGHT as f64);
+        let content = NSRect::new(NSPoint::new(0.0, 0.0), size);
+        // SAFETY: a plain titled window created on the main thread with valid arguments.
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                mtm.alloc::<NSWindow>(),
+                content,
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        // SAFETY: the window is owned here; the close button only orders it out.
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(ns_string!("Snowfall Settings"));
+        // Like the Windows one: above ordinary windows, and still there when another app is active.
+        window.setLevel(NSFloatingWindowLevel);
+        window.setHidesOnDeactivate(false);
+
+        let view = MouseView::new(mtm, content);
+        view.setWantsLayer(true);
+        window.setContentView(Some(&view));
+
+        Ok(Self {
+            mtm,
+            window,
+            view,
+            settings: SettingsView::new(Fonts::load()),
+            actions: macos_actions(),
+            scale: 2.0,
+            bitmap: None,
+            dirty: true,
+            drawn: Instant::now(),
+        })
+    }
+
+    fn visible(&self) -> bool {
+        self.window.isVisible()
+    }
+
+    /// Opens the window in the bottom-right corner of the main screen's visible area, or closes it.
+    pub fn toggle(&mut self) {
+        if self.visible() {
+            self.window.orderOut(None);
+            self.settings.release();
+            return;
+        }
+        if let Some(screen) = NSScreen::mainScreen(self.mtm) {
+            let area = screen.visibleFrame();
+            let frame = self.window.frame();
+            self.window.setFrameOrigin(NSPoint::new(
+                area.origin.x + area.size.width - frame.size.width - 12.0,
+                area.origin.y + 12.0,
+            ));
+        }
+        // An accessory app has to be made active for its window to come to the front and take clicks.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(self.mtm).activateIgnoringOtherApps(true);
+        self.window.makeKeyAndOrderFront(None);
+        self.dirty = true;
+    }
+
+    /// Handles the mouse and redraws the open window when something may have changed. Call every frame.
+    pub fn tick(&mut self, state: &Arc<AppState>) {
+        let events: Vec<Mouse> = MOUSE.with(|m| std::mem::take(&mut *m.borrow_mut()));
+        if !self.visible() {
+            self.settings.release();
+            return;
+        }
+        for event in events {
+            match event {
+                Mouse::Down(x, y) => {
+                    self.dirty |= self.settings.press(
+                        state,
+                        &self.actions,
+                        x.round() as i32,
+                        y.round() as i32,
+                    )
+                }
+                Mouse::Dragged(x) => self.dirty |= self.settings.drag(state, x.round() as i32),
+                Mouse::Up => self.settings.release(),
+            }
+        }
+
+        let scale = self.window.backingScaleFactor();
+        if scale != self.scale {
+            self.scale = scale;
+            self.dirty = true;
+        }
+        let interval = if SettingsView::animating(state) {
+            ANIMATION
+        } else {
+            REFRESH
+        };
+        if !self.dirty && self.drawn.elapsed() < interval {
+            return;
+        }
+        self.dirty = false;
+        self.drawn = Instant::now();
+        self.draw(state);
+    }
+
+    fn draw(&mut self, state: &AppState) {
+        let Some(pixmap) =
+            self.settings
+                .render(state, &self.actions, self.scale as f32, animation_time())
+        else {
+            return;
+        };
+        let (width, height) = (pixmap.width(), pixmap.height());
+        let pixels = to_bgra(pixmap);
+        if !matches!(&self.bitmap, Some((_, _, w, h)) if (*w, *h) == (width, height)) {
+            self.bitmap = None;
+            let Some(space) = CGColorSpace::new_device_rgb() else {
+                return;
+            };
+            let mut buf = vec![0u8; pixels.len()];
+            let info =
+                CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
+            // SAFETY: `buf` is `width * height * 4` bytes; its heap allocation does not move when the Vec does, and
+            // it is kept, unchanged in size, next to the context for as long as the context.
+            let context = unsafe {
+                CGBitmapContextCreate(
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    width as usize,
+                    height as usize,
+                    8,
+                    width as usize * 4,
+                    Some(&space as &CGColorSpace),
+                    info,
+                )
+            };
+            let Some(context) = context else {
+                return;
+            };
+            self.bitmap = Some((context, buf, width, height));
+        }
+        let Some((context, buf, ..)) = &mut self.bitmap else {
+            return;
+        };
+        buf.copy_from_slice(&pixels);
+        // The image is a snapshot of the buffer.
+        let Some(image) = CGBitmapContextCreateImage(Some(context)) else {
+            return;
+        };
+        let Some(layer) = self.view.layer() else {
+            return;
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        layer.setContentsScale(self.scale);
+        // SAFETY: a `CGImage` is the expected type of a layer's contents; CoreFoundation objects are Objective-C
+        // objects.
+        unsafe {
+            let contents = &*(&*image as *const CGImage as *const AnyObject);
+            layer.setContents(Some(contents));
+        }
+        CATransaction::commit();
+    }
+
+    /// The open window's content area in Quartz coordinates (left, top, right, bottom), for keeping snow off it.
+    pub fn screen_rect(&self, layout: &Layout) -> Option<(i32, i32, i32, i32)> {
+        if !self.visible() {
+            return None;
+        }
+        let frame = self.window.frame();
+        let content = self.window.contentRectForFrameRect(frame);
+        let left = content.origin.x;
+        let top = layout.quartz_y(content.origin.y + content.size.height);
+        Some((
+            left.round() as i32,
+            top.round() as i32,
+            (left + content.size.width).round() as i32,
+            (top + content.size.height).round() as i32,
+        ))
+    }
+}
