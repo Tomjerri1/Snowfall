@@ -60,7 +60,9 @@ const WINDOW_CORNER_RADIUS: f32 = 8.0;
 const TOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
 impl WindowsBackend {
-    /// Puts the overlay (and the settings window above it) back on top of the z-order.
+    /// Puts the overlay back on top of the z-order (Windows sometimes demotes it, see `TOP_CHECK_INTERVAL`). The
+    /// settings window is not brought forward with it: the user may have opened something over it, such as the
+    /// notification area's overflow. Snow is kept off it in `present` instead.
     fn raise_overlay(&self) {
         unsafe {
             let _ = SetWindowPos(
@@ -73,7 +75,6 @@ impl WindowsBackend {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
-        settings_ui::raise_if_visible();
     }
 }
 
@@ -128,6 +129,10 @@ impl Backend for WindowsBackend {
     }
 
     fn present(&mut self) {
+        // The overlay lies above the settings window: leave its area clear, so no snow is drawn over it.
+        if let Some(rect) = settings_ui::visible_rect() {
+            self.overlay.clear_screen_rect(rect);
+        }
         self.overlay.present();
     }
 

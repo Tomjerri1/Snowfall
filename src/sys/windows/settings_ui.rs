@@ -169,28 +169,32 @@ fn layout_point(hwnd: HWND, lparam: LPARAM) -> (i32, i32) {
     )
 }
 
-/// Puts the settings window back above the overlay after the overlay was raised, if it is open.
-pub fn raise_if_visible() {
+/// The settings window's frame on screen, if it is open.
+pub fn visible_rect() -> Option<RECT> {
     let hwnd_val = SETTINGS_HWND.load(Ordering::Acquire);
     if hwnd_val == 0 {
-        return;
+        return None;
     }
     let hwnd = HWND(hwnd_val as *mut std::ffi::c_void);
+    let mut rect = RECT::default();
+    // SAFETY: plain queries; a stale handle only makes them fail. The visible frame, without the invisible
+    // resize borders, comes from DWM.
     unsafe {
-        if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() {
-            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
-                hwnd,
-                windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
-                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
-                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
-            );
+        if !IsWindowVisible(hwnd).as_bool() {
+            return None;
+        }
+        if windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+            hwnd,
+            windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut std::ffi::c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_err()
+        {
+            let _ = GetWindowRect(hwnd, &mut rect);
         }
     }
+    Some(rect)
 }
 
 /// Toggle the settings window visibility or create it if not yet created.
