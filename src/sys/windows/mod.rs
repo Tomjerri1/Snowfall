@@ -4,6 +4,7 @@ mod autostart;
 mod http;
 mod monitors;
 mod overlay;
+mod self_update;
 mod settings_ui;
 mod tracker;
 mod tray;

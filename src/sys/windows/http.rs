@@ -1,4 +1,5 @@
-//! Minimal blocking HTTPS GET on top of WinHTTP.
+//! Minimal blocking HTTPS GET on top of WinHTTP. Redirects are followed (HTTPS to HTTPS only), as GitHub's
+//! release downloads need.
 
 use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
@@ -10,10 +11,17 @@ use windows::Win32::Networking::WinHttp::{
 };
 
 pub fn http_get(host: &str, path: &str) -> Result<String, String> {
-    unsafe { http_get_impl(host, path) }
+    let body = unsafe { get(host, path, "application/vnd.github+json", 5000) }?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-unsafe fn http_get_impl(host: &str, path: &str) -> Result<String, String> {
+/// Downloads a file (a release asset) whole.
+pub fn http_download(host: &str, path: &str) -> Result<Vec<u8>, String> {
+    unsafe { get(host, path, "application/octet-stream", 30000) }
+}
+
+/// `receive_ms` bounds each wait for data, not the whole transfer.
+unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<Vec<u8>, String> {
     let host_w = encode_wide(host);
     let path_w = encode_wide(path);
     let h_session = WinHttpOpen(
@@ -30,7 +38,7 @@ unsafe fn http_get_impl(host: &str, path: &str) -> Result<String, String> {
     let mut h_connect = std::ptr::null_mut();
     let mut h_request = std::ptr::null_mut();
 
-    let body_res = (|| -> Result<String, String> {
+    let body_res = (|| -> Result<Vec<u8>, String> {
         h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
         if h_connect.is_null() {
             return Err("WinHttpConnect failed".to_string());
@@ -49,8 +57,9 @@ unsafe fn http_get_impl(host: &str, path: &str) -> Result<String, String> {
             return Err("WinHttpOpenRequest failed".to_string());
         }
 
-        let headers =
-            encode_wide("Accept: application/vnd.github+json\r\nUser-Agent: Snowfall-update-check");
+        let headers = encode_wide(&format!(
+            "Accept: {accept}\r\nUser-Agent: Snowfall-update-check"
+        ));
         WinHttpAddRequestHeaders(
             h_request,
             &headers,
@@ -58,7 +67,7 @@ unsafe fn http_get_impl(host: &str, path: &str) -> Result<String, String> {
         )
         .map_err(|e| format!("WinHttpAddRequestHeaders failed: {}", e))?;
 
-        let _ = WinHttpSetTimeouts(h_session, 5000, 5000, 5000, 5000);
+        let _ = WinHttpSetTimeouts(h_session, 5000, 5000, 5000, receive_ms);
 
         WinHttpSendRequest(h_request, None, None, 0, 0, 0)
             .map_err(|e| format!("WinHttpSendRequest failed: {}", e))?;
@@ -101,7 +110,7 @@ unsafe fn http_get_impl(host: &str, path: &str) -> Result<String, String> {
             body_bytes.extend_from_slice(&buffer[..bytes_read as usize]);
         }
 
-        Ok(String::from_utf8_lossy(&body_bytes).to_string())
+        Ok(body_bytes)
     })();
 
     if !h_request.is_null() {

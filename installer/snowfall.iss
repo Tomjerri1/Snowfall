@@ -42,11 +42,18 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [Run]
 Filename: "{app}\snowfall.exe"; Description: "Launch Snowfall"; Flags: nowait postinstall skipifsilent
+; The app's own updater runs the installer silently with /RELAUNCH=1 and has quit: start the new version.
+Filename: "{app}\snowfall.exe"; Flags: nowait; Check: ShouldRelaunch
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM snowfall.exe"; Flags: runhidden; RunOnceId: "KillSnowfall"
 
 [Code]
+function ShouldRelaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
