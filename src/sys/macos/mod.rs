@@ -205,7 +205,7 @@ impl Backend for MacBackend {
 
     fn set_high_priority(&mut self, _on: bool) {}
 
-    fn wait_vsync(&self) -> bool {
+    fn wait_vsync(&mut self) -> bool {
         false
     }
 

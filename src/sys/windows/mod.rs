@@ -219,7 +219,7 @@ impl Backend for WindowsBackend {
         }
     }
 
-    fn wait_vsync(&self) -> bool {
+    fn wait_vsync(&mut self) -> bool {
         unsafe { DwmFlush().is_ok() }
     }
 

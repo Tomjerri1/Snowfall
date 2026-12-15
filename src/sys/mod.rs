@@ -93,7 +93,7 @@ pub trait Backend: Sized {
     /// Raises or restores the priority of the render thread while a window is dragged.
     fn set_high_priority(&mut self, on: bool);
     /// Blocks until the next display refresh. Returns `false` if unsupported, so the caller should sleep instead.
-    fn wait_vsync(&self) -> bool;
+    fn wait_vsync(&mut self) -> bool;
     /// Refresh rate of the primary display in Hz, used to pace frames in the "Auto" frame-rate mode.
     fn refresh_rate(&self) -> u32 {
         DEFAULT_REFRESH_RATE

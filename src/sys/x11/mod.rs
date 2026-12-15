@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 use tracker::Tracker;
 use tray::SnowTray;
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, Keycode, ModMask};
+use x11rb::protocol::present::{self, ConnectionExt as _};
+use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, Keycode, ModMask, Window};
 use x11rb::protocol::Event;
 
 /// How often the overlay checks that it is still above all other windows.
@@ -32,6 +33,25 @@ const TOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const KEYSYM_Q: u32 = 0x71;
 const KEYSYM_UPPER_Q: u32 = 0x51;
 const MONITOR_CACHE: Duration = Duration::from_secs(1);
+/// The longest wait for a refresh before giving up on it for this frame.
+const VSYNC_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// Waiting for display refreshes through the Present extension.
+struct Vsync {
+    serial: u32,
+}
+
+/// Subscribes to the overlay's Present completion events, if the server has the extension.
+fn present_vsync(c: &Conn, window: Window) -> Option<Vsync> {
+    c.conn.present_query_version(1, 0).ok()?.reply().ok()?;
+    let eid = c.conn.generate_id().ok()?;
+    c.conn
+        .present_select_input(eid, window, present::EventMask::COMPLETE_NOTIFY)
+        .ok()?
+        .check()
+        .ok()?;
+    Some(Vsync { serial: 0 })
+}
 
 pub struct X11Backend {
     c: Arc<Conn>,
@@ -43,6 +63,8 @@ pub struct X11Backend {
     quit: bool,
     tray: Option<ksni::blocking::Handle<SnowTray>>,
     monitors: Mutex<Option<(Instant, Vec<Monitor>)>>,
+    /// `None` if the X server has no Present extension: frames are then paced by sleeping.
+    vsync: Option<Vsync>,
 }
 
 fn fatal(message: String) -> ! {
@@ -116,6 +138,7 @@ impl Backend for X11Backend {
         let c = Conn::connect().unwrap_or_else(|e| fatal(e));
         let overlay = Overlay::new(c.clone()).unwrap_or_else(|e| fatal(e));
         let tracker = Tracker::new(c.clone(), overlay.window()).unwrap_or_else(|e| fatal(e));
+        let vsync = present_vsync(&c, overlay.window());
 
         let quit_keycode = keycode_for(&c, &[KEYSYM_Q, KEYSYM_UPPER_Q]);
         match quit_keycode {
@@ -134,6 +157,7 @@ impl Backend for X11Backend {
             quit: false,
             tray,
             monitors: Mutex::new(None),
+            vsync,
         }
     }
 
@@ -260,7 +284,33 @@ impl Backend for X11Backend {
 
     fn set_high_priority(&mut self, _on: bool) {}
 
-    fn wait_vsync(&self) -> bool {
+    fn wait_vsync(&mut self) -> bool {
+        // Asks the X server (Present extension) to report the next refresh of the overlay's monitor, and waits for
+        // that. Other events that come in meanwhile are handled as usual.
+        let Some(vsync) = &mut self.vsync else {
+            return false;
+        };
+        vsync.serial = vsync.serial.wrapping_add(1);
+        let serial = vsync.serial;
+        if self
+            .c
+            .conn
+            .present_notify_msc(self.overlay.window(), serial, 0, 1, 0)
+            .is_err()
+            || self.c.conn.flush().is_err()
+        {
+            return false;
+        }
+        // Never hangs: a refresh is 4-50 ms apart; if none is reported in time, the caller paces by sleeping.
+        let deadline = Instant::now() + VSYNC_TIMEOUT;
+        while Instant::now() < deadline {
+            match self.c.conn.poll_for_event() {
+                Ok(Some(Event::PresentCompleteNotify(ev))) if ev.serial == serial => return true,
+                Ok(Some(event)) => self.handle_event(event),
+                Ok(None) => std::thread::sleep(Duration::from_micros(500)),
+                Err(_) => return false,
+            }
+        }
         false
     }
 
