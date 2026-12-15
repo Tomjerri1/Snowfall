@@ -423,8 +423,22 @@ unsafe extern "system" fn settings_wnd_proc(
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
+        // The close button and Alt+F4 only hide the window.
+        windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND
+            if wparam.0 as u32 & 0xFFF0 == windows::Win32::UI::WindowsAndMessaging::SC_CLOSE =>
+        {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            LRESULT(0)
+        }
+        // A WM_CLOSE that does not come from them is a request to end Snowfall: `taskkill` without /F, and so the
+        // installer, sends it to the open settings window instead of the overlay.
         WM_CLOSE => {
             let _ = ShowWindow(hwnd, SW_HIDE);
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if ptr != 0 {
+                let data = &*(ptr as *const SettingsData);
+                data.state.quit.store(true, Ordering::Relaxed);
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
