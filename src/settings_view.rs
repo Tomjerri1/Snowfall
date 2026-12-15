@@ -570,6 +570,7 @@ impl SettingsView {
             update::STATE_FAILED => "Check failed".to_string(),
             update::STATE_DOWNLOADING => "Downloading update...".to_string(),
             update::STATE_UPDATE_FAILED => "Update failed".to_string(),
+            update::STATE_INSTALLER_OPENED => "Finish in the installer".to_string(),
             _ => String::new(),
         };
         c.text(
