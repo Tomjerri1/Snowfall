@@ -112,7 +112,12 @@ mod files {
     /// The autostart file and what it should hold for this executable.
     fn entry() -> Option<(PathBuf, Option<String>)> {
         let home = || std::env::var_os("HOME").map(PathBuf::from);
-        let exe = std::env::current_exe().ok();
+        // Run from an AppImage, the executable is inside its temporary mount; the AppImage file itself is what
+        // starts it again.
+        let exe = std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+            .or_else(|| std::env::current_exe().ok());
         // After an update replaced the binary, Linux reports the running one as `<path> (deleted)`: the new binary
         // is at `<path>`.
         let exe = exe

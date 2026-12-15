@@ -1,0 +1,4 @@
+# Packaging scripts and desktop entries run on Linux and macOS: keep Unix line endings in every checkout.
+packaging/** text eol=lf
+packaging/**/*.png binary
+packaging/**/*.icns binary

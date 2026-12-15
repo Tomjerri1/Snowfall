@@ -94,6 +94,14 @@ jobs:
           cp target/release/snowfall README.md LICENSE "$name/"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - name: Package deb and AppImage
+        run: |
+          deb="snowfall-$TAG-linux-amd64.deb"
+          appimage="snowfall-$TAG-linux-x86_64.AppImage"
+          packaging/linux/build-deb.sh target/release/snowfall "$TAG" "$deb"
+          packaging/linux/build-appimage.sh target/release/snowfall "$appimage"
+          sha256sum "$deb" > "$deb.sha256"
+          sha256sum "$appimage" > "$appimage.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
@@ -101,6 +109,10 @@ jobs:
           path: |
             snowfall-${{ github.ref_name }}-linux-x64.tar.gz
             snowfall-${{ github.ref_name }}-linux-x64.tar.gz.sha256
+            snowfall-${{ github.ref_name }}-linux-amd64.deb
+            snowfall-${{ github.ref_name }}-linux-amd64.deb.sha256
+            snowfall-${{ github.ref_name }}-linux-x86_64.AppImage
+            snowfall-${{ github.ref_name }}-linux-x86_64.AppImage.sha256
 
   macos:
     needs: check
@@ -155,7 +167,7 @@ jobs:
           path: dist
           merge-multiple: true
       # The app's updater installs a download only with a valid signature from this key: the Windows installer,
-      # and the Linux and macOS archives. Signing happens here, in a job that runs no third-party actions, so
+      # the Linux archive, deb and AppImage, and the macOS archive. Signing happens here, in a job that runs no third-party actions, so
       # nothing else ever sees the key. What is signed is each file's name (which holds the version) and its
       # SHA-256, so an older signed file cannot pass for a newer one. The app holds the public half; a unit test
       # checks it matches UPDATE_PUBLIC_KEY_HEX.
@@ -173,7 +185,8 @@ jobs:
           pub_hex=$(openssl ec -in "$key" -pubout -outform DER 2>/dev/null | tail -c 64 | od -An -tx1 -v | tr -d ' \n')
           if [ "$pub_hex" != "$UPDATE_PUBLIC_KEY_HEX" ]; then echo "::error::signing key does not match the app's public key"; exit 1; fi
           openssl ec -in "$key" -pubout -out "$RUNNER_TEMP/update_signing_pub.pem" 2>/dev/null
-          for file in "snowfall-$TAG-windows-x64-setup.exe" "snowfall-$TAG-linux-x64.tar.gz" "snowfall-$TAG-macos-universal.tar.gz"; do
+          for file in "snowfall-$TAG-windows-x64-setup.exe" "snowfall-$TAG-linux-x64.tar.gz" "snowfall-$TAG-linux-amd64.deb" \
+                      "snowfall-$TAG-linux-x86_64.AppImage" "snowfall-$TAG-macos-universal.tar.gz"; do
             # A separate assignment, so a failed hash stops the step (inside printf's arguments it would not).
             digest=$(sha256sum "dist/$file" | cut -d' ' -f1)
             if [ ${#digest} -ne 64 ]; then echo "::error::could not hash $file"; exit 1; fi
