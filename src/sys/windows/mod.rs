@@ -60,12 +60,15 @@ const WINDOW_CORNER_RADIUS: f32 = 8.0;
 const TOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
 impl WindowsBackend {
-    /// Puts the overlay (and the settings window above it) back on top of the z-order.
+    /// Puts the overlay back on top of the z-order, or, while the settings window is open, right below it. The
+    /// settings window itself is never brought forward: the user may have opened something over it, such as the
+    /// notification area's overflow or another app's tray menu.
     fn raise_overlay(&self) {
+        let insert_after = settings_ui::visible_hwnd().unwrap_or(HWND_TOPMOST);
         unsafe {
             let _ = SetWindowPos(
                 self.overlay.hwnd(),
-                HWND_TOPMOST,
+                insert_after,
                 0,
                 0,
                 0,
@@ -73,7 +76,6 @@ impl WindowsBackend {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
-        settings_ui::raise_if_visible();
     }
 }
 

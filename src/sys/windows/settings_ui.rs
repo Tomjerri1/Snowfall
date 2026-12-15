@@ -169,28 +169,15 @@ fn layout_point(hwnd: HWND, lparam: LPARAM) -> (i32, i32) {
     )
 }
 
-/// Puts the settings window back above the overlay after the overlay was raised, if it is open.
-pub fn raise_if_visible() {
+/// The settings window, if it is open.
+pub fn visible_hwnd() -> Option<HWND> {
     let hwnd_val = SETTINGS_HWND.load(Ordering::Acquire);
     if hwnd_val == 0 {
-        return;
+        return None;
     }
     let hwnd = HWND(hwnd_val as *mut std::ffi::c_void);
-    unsafe {
-        if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() {
-            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
-                hwnd,
-                windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
-                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
-                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
-            );
-        }
-    }
+    // SAFETY: a plain query; a stale handle only makes it return false.
+    unsafe { IsWindowVisible(hwnd) }.as_bool().then_some(hwnd)
 }
 
 /// Toggle the settings window visibility or create it if not yet created.
