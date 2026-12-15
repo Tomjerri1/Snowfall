@@ -387,6 +387,14 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             LRESULT(0)
         }
+        // The mouse was taken away mid-drag (Alt+Tab, a system dialog): no button-up will come, so stop dragging.
+        windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if ptr != 0 {
+                (*(ptr as *mut SettingsData)).dragging = None;
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if ptr != 0 {
@@ -1252,6 +1260,12 @@ fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
         } else if update_state == crate::update::STATE_AVAILABLE
             || update_state == crate::update::STATE_UPDATE_FAILED
         {
+            if update_state == crate::update::STATE_UPDATE_FAILED {
+                // Once the page is open, the button offers a new check, and with it another try.
+                state
+                    .update_state
+                    .store(crate::update::STATE_IDLE, Ordering::Release);
+            }
             unsafe {
                 let _ = windows::Win32::UI::Shell::ShellExecuteW(
                     HWND(std::ptr::null_mut()),
