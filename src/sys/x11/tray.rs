@@ -154,8 +154,8 @@ impl ksni::Tray for SnowTray {
                 ..Default::default()
             }
             .into(),
-            check("Stop snowfall", |s| &s.snowfall_stopped, state),
-            button("Clear snow".into(), |tray: &mut SnowTray| {
+            check("Stop", |s| &s.snowfall_stopped, state),
+            button("Clear".into(), |tray: &mut SnowTray| {
                 tray.state.clear_requested.store(true, Ordering::Relaxed);
             }),
             MenuItem::Separator,
