@@ -1,5 +1,6 @@
 //! Windows backend: layered overlay window, WinEvent hooks, notification-area icon and a GDI settings window.
 
+mod autostart;
 mod http;
 mod monitors;
 mod overlay;
