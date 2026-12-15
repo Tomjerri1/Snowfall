@@ -134,6 +134,7 @@ impl Backend for X11Backend {
         let c = Conn::connect().unwrap_or_else(|e| fatal(e));
         let overlay = Overlay::new(c.clone()).unwrap_or_else(|e| fatal(e));
         let tracker = Tracker::new(c.clone(), overlay.window()).unwrap_or_else(|e| fatal(e));
+        let vsync = present_vsync(&c, overlay.window());
 
         let quit_keycode = keycode_for(&c, &[KEYSYM_Q, KEYSYM_UPPER_Q]);
         match quit_keycode {
@@ -141,7 +142,6 @@ impl Backend for X11Backend {
             None => eprintln!("snowfall: no key for Q found, the Ctrl+Alt+Q hotkey is disabled"),
         }
 
-        let vsync = present_vsync(&c, overlay.window());
         let tray = tray::spawn(state);
 
         Self {
