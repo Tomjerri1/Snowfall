@@ -36,8 +36,8 @@ Get the latest version from the [Releases](https://github.com/Tomjerri1/Snowfall
 | Action | Windows | Linux | macOS |
 |---|---|---|---|
 | Open settings | Left-click the tray icon | Click the tray icon (settings are in its menu) | Click the status bar icon (settings are in its menu) |
-| Menu | Right-click the tray icon (Settings, Pause/Resume, Stop, Clear, Exit) | Tray menu | Status bar menu |
-| Quit | `Ctrl+Alt+Q` or tray menu → Exit | `Ctrl+Alt+Q` or tray menu → Quit | `Ctrl+Option+Q` or menu → Quit |
+| Menu | Right-click the tray icon (Settings, Pause, Stop, Clear, Quit) | Tray menu | Status bar menu |
+| Quit | `Ctrl+Alt+Q` or tray menu → Quit | `Ctrl+Alt+Q` or tray menu → Quit | `Ctrl+Option+Q` or menu → Quit |
 
 ## Settings
 

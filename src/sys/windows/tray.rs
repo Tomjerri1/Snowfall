@@ -328,13 +328,8 @@ pub unsafe fn show_context_menu(hwnd: HWND, state: &Arc<AppState>) {
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
 
         let is_paused = state.paused.load(Ordering::Relaxed);
-        let pause_label = if is_paused {
-            windows::core::w!("Resume")
-        } else {
-            windows::core::w!("Pause")
-        };
-
-        let _ = AppendMenuW(hmenu, MF_STRING, 1001, pause_label);
+        // A check mark, like Stop, and like the Linux and macOS menus.
+        let _ = AppendMenuW(hmenu, MF_STRING, 1001, windows::core::w!("Pause"));
         if is_paused {
             let _ = CheckMenuItem(hmenu, 1001, (MF_BYCOMMAND | MF_CHECKED).0);
         }
@@ -347,7 +342,7 @@ pub unsafe fn show_context_menu(hwnd: HWND, state: &Arc<AppState>) {
 
         let _ = AppendMenuW(hmenu, MF_STRING, 1005, windows::core::w!("Clear"));
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
-        let _ = AppendMenuW(hmenu, MF_STRING, 1006, windows::core::w!("Exit"));
+        let _ = AppendMenuW(hmenu, MF_STRING, 1006, windows::core::w!("Quit"));
 
         let cmd = TrackPopupMenu(
             hmenu,

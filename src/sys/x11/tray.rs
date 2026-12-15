@@ -164,10 +164,10 @@ impl ksni::Tray for SnowTray {
             radio("Strength", STRENGTH, |s| &s.strength, state),
             radio("Frame rate", FPS, |s| &s.target_fps, state),
             SubMenu {
-                label: "Accumulate on".into(),
+                label: "Accumulate".into(),
                 submenu: vec![
                     check("Windows", |s| &s.acc_windows, state),
-                    check("Panel", |s| &s.acc_dock, state),
+                    check("Dock", |s| &s.acc_dock, state),
                     check("Ground", |s| &s.acc_ground, state),
                 ],
                 ..Default::default()
