@@ -8,11 +8,12 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
-    InvalidateRect, LineTo, MonitorFromPoint, MoveToEx, Pie, RoundRect, SelectObject, SetBkMode,
-    SetGraphicsMode, SetTextColor, SetWorldTransform, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DEFAULT_QUALITY, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE,
-    DT_VCENTER, FW_BOLD, FW_NORMAL, GM_ADVANCED, HGDIOBJ, MONITOR_DEFAULTTOPRIMARY,
-    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT, XFORM,
+    GetWorldTransform, InvalidateRect, MonitorFromPoint, RoundRect, SelectObject, SetBkMode,
+    SetGraphicsMode, SetTextColor, SetWorldTransform, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS,
+    DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL,
+    GM_ADVANCED, HGDIOBJ, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY,
+    TRANSPARENT, XFORM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -644,6 +645,207 @@ unsafe fn draw_slider(
     let _ = DeleteObject(HGDIOBJ(white_brush.0));
 }
 
+/// What a surface tile shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum TileKind {
+    Windows,
+    Dock,
+    Ground,
+}
+
+/// Size of a tile's icon in the 100% layout.
+const ICON_WIDTH: f32 = 40.0;
+const ICON_HEIGHT: f32 = 26.0;
+/// The tile's background, RGB(45,46,50): the icon is drawn on it, so it needs no transparency.
+const TILE_BG: (u8, u8, u8) = (45, 46, 50);
+
+/// A snow cap lying on the edge `y` from `x0` to `x1`: a few soft lumps up to `height` above it, reaching a little
+/// below the edge so it covers it.
+fn snow_cap(pb: &mut tiny_skia::PathBuilder, x0: f32, x1: f32, y: f32, height: f32) {
+    let lumps = [0.85, 1.0, 0.7];
+    let step = (x1 - x0) / lumps.len() as f32;
+    pb.move_to(x0, y + 0.8);
+    pb.quad_to(
+        x0 - 0.4,
+        y - height * 0.5,
+        x0 + step * 0.3,
+        y - height * lumps[0] * 0.8,
+    );
+    for (i, lump) in lumps.iter().enumerate() {
+        let mid = x0 + step * (i as f32 + 0.5);
+        let end = if i + 1 == lumps.len() {
+            x1 - step * 0.3
+        } else {
+            x0 + step * (i as f32 + 1.0)
+        };
+        let end_y = if i + 1 == lumps.len() {
+            y - height * lump * 0.8
+        } else {
+            y - height * lumps[i + 1].min(*lump) * 0.75
+        };
+        pb.quad_to(mid, y - height * lump * 1.25, end, end_y);
+    }
+    pb.quad_to(x1 + 0.4, y - height * 0.5, x1, y + 0.8);
+    pb.close();
+}
+
+/// The icon of a surface tile at `scale` (DPI / 96), as top-down opaque BGRA pixels with their width and height.
+/// It shows where the snow lies: on a window's top edge, on the taskbar, or along the bottom of the screen.
+fn tile_icon_pixels(kind: TileKind, on: bool, scale: f32) -> Option<(Vec<u8>, u32, u32)> {
+    use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+
+    let width = (ICON_WIDTH * scale).ceil() as u32;
+    let height = (ICON_HEIGHT * scale).ceil() as u32;
+    let mut pixmap = Pixmap::new(width, height)?;
+    pixmap.fill(Color::from_rgba8(TILE_BG.0, TILE_BG.1, TILE_BG.2, 255));
+    let transform = Transform::from_scale(scale, scale);
+
+    let rgb = |r, g, b| {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(r, g, b, 255);
+        paint.anti_alias = true;
+        paint
+    };
+    // Lit when the surface collects snow, dimmed when it does not.
+    let (frame, fill, accent, snow) = if on {
+        (
+            rgb(0xE8, 0xEA, 0xED),
+            rgb(0x3A, 0x3E, 0x47),
+            rgb(0x78, 0xAA, 0xFF),
+            rgb(0xFF, 0xFF, 0xFF),
+        )
+    } else {
+        (
+            rgb(0x6E, 0x71, 0x77),
+            rgb(0x34, 0x35, 0x3A),
+            rgb(0x58, 0x5B, 0x61),
+            rgb(0x8E, 0x91, 0x97),
+        )
+    };
+    let stroke = Stroke {
+        width: 1.3,
+        ..Default::default()
+    };
+    let rounded = |l: f32, t: f32, r: f32, b: f32, radius: f32| {
+        let mut pb = PathBuilder::new();
+        pb.move_to(l + radius, t);
+        pb.line_to(r - radius, t);
+        pb.quad_to(r, t, r, t + radius);
+        pb.line_to(r, b - radius);
+        pb.quad_to(r, b, r - radius, b);
+        pb.line_to(l + radius, b);
+        pb.quad_to(l, b, l, b - radius);
+        pb.line_to(l, t + radius);
+        pb.quad_to(l, t, l + radius, t);
+        pb.close();
+        pb.finish()
+    };
+    let fill_rect = |pixmap: &mut Pixmap, l: f32, t: f32, r: f32, b: f32, paint: &Paint| {
+        if let Some(rect) = Rect::from_ltrb(l, t, r, b) {
+            pixmap.fill_rect(rect, paint, transform, None);
+        }
+    };
+    let flake = |pixmap: &mut Pixmap, x: f32, y: f32| {
+        if let Some(dot) = PathBuilder::from_circle(x, y, 1.0) {
+            pixmap.fill_path(&dot, &snow, FillRule::Winding, transform, None);
+        }
+    };
+
+    match kind {
+        TileKind::Windows => {
+            // An app window with its title bar, snow on its top edge.
+            let body = rounded(7.0, 9.0, 33.0, 25.0, 2.0)?;
+            pixmap.fill_path(&body, &fill, FillRule::Winding, transform, None);
+            fill_rect(&mut pixmap, 7.5, 9.5, 32.5, 14.0, &accent);
+            pixmap.stroke_path(&body, &frame, &stroke, transform, None);
+            let mut pb = PathBuilder::new();
+            snow_cap(&mut pb, 6.0, 34.0, 9.0, 3.5);
+            pixmap.fill_path(&pb.finish()?, &snow, FillRule::Winding, transform, None);
+            flake(&mut pixmap, 11.0, 2.5);
+            flake(&mut pixmap, 28.0, 1.5);
+        }
+        TileKind::Dock | TileKind::Ground => {
+            // A screen; the dock has a taskbar along its bottom with snow on it, the ground has drifts.
+            let screen = rounded(4.0, 1.5, 36.0, 25.0, 2.0)?;
+            pixmap.fill_path(&screen, &fill, FillRule::Winding, transform, None);
+            let mut pb = PathBuilder::new();
+            if kind == TileKind::Dock {
+                fill_rect(&mut pixmap, 4.5, 20.5, 35.5, 24.5, &accent);
+                for x in [15.0, 19.0, 23.0] {
+                    fill_rect(&mut pixmap, x, 21.6, x + 2.2, 23.6, &fill);
+                }
+                snow_cap(&mut pb, 5.5, 34.5, 20.5, 3.5);
+            } else {
+                pb.move_to(4.6, 24.5);
+                pb.line_to(4.6, 21.0);
+                pb.quad_to(9.0, 15.5, 14.5, 19.0);
+                pb.quad_to(18.5, 21.5, 23.0, 19.5);
+                pb.quad_to(29.0, 16.0, 35.4, 20.0);
+                pb.line_to(35.4, 24.5);
+                pb.close();
+            }
+            pixmap.fill_path(&pb.finish()?, &snow, FillRule::Winding, transform, None);
+            pixmap.stroke_path(&screen, &frame, &stroke, transform, None);
+            flake(&mut pixmap, 11.0, 7.0);
+            flake(&mut pixmap, 20.0, 10.5);
+            flake(&mut pixmap, 29.0, 6.0);
+        }
+    }
+
+    // tiny-skia gives RGBA; a DIB wants BGRA. The pixmap is opaque, so premultiplying changes nothing.
+    let mut pixels = pixmap.take();
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Some((pixels, width, height))
+}
+
+/// Draws a tile's icon with its top-left corner at (`left`, `top`) in the 100% layout. The icon is rendered for the
+/// DC's scale and copied one to one, so it stays sharp at any DPI.
+unsafe fn draw_tile_icon(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    kind: TileKind,
+    on: bool,
+    left: i32,
+    top: i32,
+) {
+    let mut transform = IDENTITY;
+    let _ = GetWorldTransform(hdc, &mut transform);
+    let scale = transform.eM11;
+    let Some((pixels, width, height)) = tile_icon_pixels(kind, on, scale) else {
+        return;
+    };
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(height as i32), // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let _ = SetWorldTransform(hdc, &IDENTITY);
+    StretchDIBits(
+        hdc,
+        (left as f32 * scale).round() as i32,
+        (top as f32 * scale).round() as i32,
+        width as i32,
+        height as i32,
+        0,
+        0,
+        width as i32,
+        height as i32,
+        Some(pixels.as_ptr().cast()),
+        &bmi,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+    let _ = SetWorldTransform(hdc, &transform);
+}
+
 unsafe fn draw_tile(
     hdc: windows::Win32::Graphics::Gdi::HDC,
     title: &str,
@@ -651,7 +853,7 @@ unsafe fn draw_tile(
     left: i32,
     top: i32,
     hfont_normal: windows::Win32::Graphics::Gdi::HGDIOBJ,
-    tile_kind: &str,
+    tile_kind: TileKind,
 ) {
     let right = left + TILE_WIDTH;
     let bottom = top + TILE_HEIGHT;
@@ -681,55 +883,7 @@ unsafe fn draw_tile(
     } else {
         COLORREF(0x008A8482)
     };
-    let pen_fg = CreatePen(PS_SOLID, 1, fg_color);
-    let brush_fg = CreateSolidBrush(fg_color);
-    let old_pen2 = SelectObject(hdc, HGDIOBJ(pen_fg.0));
-    let old_brush2 = SelectObject(hdc, HGDIOBJ(brush_fg.0));
-
-    let icon_l = left + 25;
-    let icon_t = top + 8;
-    let icon_r = left + 65;
-    let icon_b = top + 30;
-
-    match tile_kind {
-        "windows" => {
-            let _ = RoundRect(hdc, icon_l, icon_t, icon_r, icon_b, 4, 4);
-            let bar_brush = CreateSolidBrush(fg_color);
-            let bar_rect = RECT {
-                left: icon_l,
-                top: icon_t,
-                right: icon_r,
-                bottom: icon_t + 5,
-            };
-            let _ = FillRect(hdc, &bar_rect, bar_brush);
-            let _ = DeleteObject(HGDIOBJ(bar_brush.0));
-        }
-        "dock" => {
-            let _ = RoundRect(hdc, icon_l, icon_t, icon_r, icon_b, 4, 4);
-            let bar_brush = CreateSolidBrush(fg_color);
-            let bar_rect = RECT {
-                left: icon_l,
-                top: icon_b - 7,
-                right: icon_r,
-                bottom: icon_b,
-            };
-            let _ = FillRect(hdc, &bar_rect, bar_brush);
-            let _ = DeleteObject(HGDIOBJ(bar_brush.0));
-        }
-        "ground" => {
-            let _ = Pie(
-                hdc, icon_l, icon_t, icon_r, icon_b, icon_r, icon_b, icon_l, icon_b,
-            );
-            let _ = MoveToEx(hdc, icon_l, icon_b, None);
-            let _ = LineTo(hdc, icon_r, icon_b);
-        }
-        _ => {}
-    }
-
-    SelectObject(hdc, old_brush2);
-    SelectObject(hdc, old_pen2);
-    let _ = DeleteObject(HGDIOBJ(brush_fg.0));
-    let _ = DeleteObject(HGDIOBJ(pen_fg.0));
+    draw_tile_icon(hdc, tile_kind, is_on, left + 25, top + 6);
 
     // Label at bottom
     let mut label_rc = RECT {
@@ -931,7 +1085,7 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
         t0_l,
         TILES_TOP,
         HGDIOBJ(hfont_normal.0),
-        "windows",
+        TileKind::Windows,
     );
     draw_tile(
         hdc,
@@ -940,7 +1094,7 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
         t1_l,
         TILES_TOP,
         HGDIOBJ(hfont_normal.0),
-        "dock",
+        TileKind::Dock,
     );
     draw_tile(
         hdc,
@@ -949,7 +1103,7 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
         t2_l,
         TILES_TOP,
         HGDIOBJ(hfont_normal.0),
-        "ground",
+        TileKind::Ground,
     );
 
     // Height limit switch
@@ -1297,4 +1451,27 @@ fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
     }
 
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_icons_are_opaque_and_show_their_state() {
+        for kind in [TileKind::Windows, TileKind::Dock, TileKind::Ground] {
+            for scale in [1.0, 1.25, 2.0] {
+                let (on, w, h) = tile_icon_pixels(kind, true, scale).unwrap();
+                let (off, ..) = tile_icon_pixels(kind, false, scale).unwrap();
+                assert_eq!(
+                    (w, h),
+                    ((40.0 * scale).ceil() as u32, (26.0 * scale).ceil() as u32)
+                );
+                assert_eq!(on.len(), (w * h * 4) as usize);
+                // Drawn on the tile's own background, so it needs no transparency.
+                assert!(on.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+                assert_ne!(on, off);
+            }
+        }
+    }
 }
