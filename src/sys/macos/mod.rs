@@ -118,6 +118,11 @@ impl Backend for MacBackend {
         self.overlay.bounds()
     }
 
+    fn update_bounds(&mut self) -> bool {
+        let layout = self.layout();
+        autoreleasepool(|_| self.overlay.update_bounds(&layout))
+    }
+
     fn corner_radius(&self) -> f32 {
         // The overlay has one pixel per point.
         system_corner_radius()

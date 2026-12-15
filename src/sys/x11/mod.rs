@@ -88,6 +88,16 @@ fn grab_ctrl_alt(c: &Conn, keycode: Keycode) {
 }
 
 impl X11Backend {
+    /// Waits until the X server has finished reading the shared buffer; it announces that with an event.
+    fn wait_for_shm(&mut self) {
+        while self.overlay.shm_pending() {
+            match self.c.conn.wait_for_event() {
+                Ok(event) => self.handle_event(event),
+                Err(_) => self.overlay.shm_completed(), // connection lost: nothing left to wait for
+            }
+        }
+    }
+
     fn handle_event(&mut self, event: Event) {
         match event {
             Event::KeyPress(ev) if Some(ev.detail) == self.quit_keycode => self.quit = true,
@@ -147,14 +157,19 @@ impl Backend for X11Backend {
         list
     }
 
-    fn pixmap_mut(&mut self) -> tiny_skia::PixmapMut<'_> {
-        // The server may still be reading the shared buffer; it announces that it is done with an event.
-        while self.overlay.shm_pending() {
-            match self.c.conn.wait_for_event() {
-                Ok(event) => self.handle_event(event),
-                Err(_) => self.overlay.shm_completed(), // connection lost: nothing left to wait for
-            }
+    fn update_bounds(&mut self) -> bool {
+        // The old shared buffer is detached when it is replaced, so the server must be done reading it.
+        self.wait_for_shm();
+        if !self.overlay.update_bounds() {
+            return false;
         }
+        // The monitors changed along with the screen.
+        *self.monitors.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        true
+    }
+
+    fn pixmap_mut(&mut self) -> tiny_skia::PixmapMut<'_> {
+        self.wait_for_shm();
         self.overlay.pixmap_mut()
     }
 

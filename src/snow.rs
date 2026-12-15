@@ -297,6 +297,17 @@ fn relax_range_around(
     changed
 }
 
+/// `rect` moved by `shift` (x, y).
+pub fn shift_rect(rect: tiny_skia::Rect, shift: (f32, f32)) -> tiny_skia::Rect {
+    tiny_skia::Rect::from_ltrb(
+        rect.left() + shift.0,
+        rect.top() + shift.1,
+        rect.right() + shift.0,
+        rect.bottom() + shift.1,
+    )
+    .unwrap_or(rect)
+}
+
 pub fn bgra(r: f32, g: f32, b: f32, a: f32) -> Color {
     Color::from_rgba(b, g, r, a).unwrap()
 }
@@ -2349,6 +2360,43 @@ impl Snow {
         self.cursor = None;
     }
 
+    /// Follows the overlay to a new size after the displays changed. `shift` is how far overlay-local coordinates
+    /// move (the old origin minus the new one), so flakes stay where they were on screen. Piles follow their
+    /// segments, which the caller rebuilds in the new coordinates.
+    pub fn resize(&mut self, width: f32, height: f32, shift: (f32, f32)) {
+        let (sx, sy) = shift;
+        self.width = width;
+        self.height = height;
+        for flake in &mut self.flakes {
+            flake.x += sx;
+            flake.y += sy;
+        }
+        // Everything else that holds a position moves too, so that nothing (the brush, a fling, a pile released
+        // before the next update, drawing while paused) sees the old coordinates.
+        for data in self.owner_data.values_mut() {
+            data.y += sy;
+            data.full_left += sx;
+            data.full_right += sx;
+            for interval in &mut data.visible_intervals {
+                interval.0 += sx;
+                interval.1 += sx;
+            }
+        }
+        for (owner, pile) in &mut self.piles {
+            pile.x_start += sx;
+            pile.y += sy;
+            pile.dirty = true;
+            pile.update_cache(*owner, &self.owner_data);
+        }
+        for (_, rect) in &mut self.window_rects {
+            *rect = shift_rect(*rect, shift);
+        }
+        if self.clearing {
+            self.clear_front += sx;
+        }
+        self.cursor = None;
+    }
+
     /// Sets the radius of windows' rounded top corners (0 for square ones), as the display scale has it. The snow
     /// on every window lies down corners that size.
     pub fn set_corner_radius(&mut self, radius: f32) {
@@ -2647,6 +2695,39 @@ mod tests {
             let v = 0.8 + i as f32 * 0.1;
             assert!(Snow::get_bucket_idx(v) <= 7);
         }
+    }
+
+    #[test]
+    fn resizing_keeps_flakes_in_place_on_screen() {
+        let mut s = Snow::new(800.0, 600.0, 10);
+        let before: Vec<(f32, f32)> = s.flakes.iter().map(|f| (f.x, f.y)).collect();
+        // A display added to the left and above moves the overlay origin by (-1920, -200).
+        s.resize(2720.0, 800.0, (1920.0, 200.0));
+        assert_eq!((s.width, s.height), (2720.0, 800.0));
+        for (flake, (x, y)) in s.flakes.iter().zip(before) {
+            assert_eq!((flake.x, flake.y), (x + 1920.0, y + 200.0));
+        }
+        s.update(0.016, &[seg(Some(1), 2000.0, 2400.0, 700.0)]);
+        assert!(s.flakes.iter().all(|f| f.x.is_finite() && f.y.is_finite()));
+    }
+
+    #[test]
+    fn resizing_moves_the_piles_and_the_sweep_at_once() {
+        let mut s = Snow::new(800.0, 600.0, 0);
+        s.update(0.016, &[seg(Some(7), 100.0, 500.0, 300.0)]);
+        s.start_clear();
+        let front = s.clear_front;
+        s.resize(2720.0, 800.0, (1920.0, 200.0));
+        // Before any update: the pile and its window's data are already in the new coordinates.
+        let pile = &s.piles[&Some(7)];
+        assert_eq!((pile.x_start, pile.y), (2020.0, 500.0));
+        let data = &s.owner_data[&Some(7)];
+        assert_eq!(
+            (data.full_left, data.full_right, data.y),
+            (2020.0, 2420.0, 500.0)
+        );
+        assert_eq!(data.visible_intervals, vec![(2020.0, 2420.0)]);
+        assert_eq!(s.clear_front, front + 1920.0);
     }
 
     #[test]

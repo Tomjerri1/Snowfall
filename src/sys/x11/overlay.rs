@@ -38,6 +38,22 @@ enum Pixels {
 }
 
 impl Pixels {
+    /// A transparent buffer for `width` x `height` pixels, shared with the server if it can be.
+    fn new(c: &Arc<Conn>, width: u16, height: u16, report: bool) -> Self {
+        let len = width as usize * height as usize * 4;
+        match ShmBuffer::create(c, len) {
+            Ok(shm) => Pixels::Shared(shm),
+            Err(reason) => {
+                if report {
+                    eprintln!(
+                        "snowfall: MIT-SHM unavailable ({reason}), uploading frames with PutImage"
+                    );
+                }
+                Pixels::Heap(vec![0; len])
+            }
+        }
+    }
+
     fn as_mut_slice(&mut self) -> &mut [u8] {
         match self {
             Pixels::Heap(buf) => buf,
@@ -139,16 +155,7 @@ impl Overlay {
             .map_err(map_err)?;
         c.conn.flush().map_err(map_err)?;
 
-        let len = width as usize * height as usize * 4;
-        let pixels = match ShmBuffer::create(&c, len) {
-            Ok(shm) => Pixels::Shared(shm),
-            Err(reason) => {
-                eprintln!(
-                    "snowfall: MIT-SHM unavailable ({reason}), uploading frames with PutImage"
-                );
-                Pixels::Heap(vec![0; len])
-            }
-        };
+        let pixels = Pixels::new(&c, width, height, true);
 
         Ok(Self {
             c,
@@ -169,6 +176,35 @@ impl Overlay {
     /// Virtual screen as (left, top, right, bottom).
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
         (0, 0, self.width as i32, self.height as i32)
+    }
+
+    /// Gives the overlay the root window's current size, which changes when a display is added, removed or set to
+    /// another resolution. Returns whether it changed. Call only while no `ShmPutImage` is pending.
+    pub fn update_bounds(&mut self) -> bool {
+        let Some(geometry) = self
+            .c
+            .conn
+            .get_geometry(self.c.root)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        else {
+            return false;
+        };
+        let (width, height) = (geometry.width, geometry.height);
+        if (width, height) == (self.width, self.height) || width == 0 || height == 0 {
+            return false;
+        }
+        let _ = self.c.conn.configure_window(
+            self.window,
+            &ConfigureWindowAux::new()
+                .width(u32::from(width))
+                .height(u32::from(height)),
+        );
+        let _ = self.c.conn.flush();
+        self.pixels = Pixels::new(&self.c, width, height, false);
+        self.width = width;
+        self.height = height;
+        true
     }
 
     pub fn pixmap_mut(&mut self) -> tiny_skia::PixmapMut<'_> {
