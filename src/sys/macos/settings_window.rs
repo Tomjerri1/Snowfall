@@ -100,9 +100,7 @@ fn macos_actions() -> Actions {
         autostart: crate::sys::unix_autostart::is_enabled,
         set_autostart: crate::sys::unix_autostart::set_enabled,
         start_update: crate::sys::unix_update::start,
-        open_url: |url| {
-            let _ = std::process::Command::new("open").arg(url).spawn();
-        },
+        open_url: |url| std::process::Command::new("open").arg(url).spawn().is_ok(),
     }
 }
 

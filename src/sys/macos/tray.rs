@@ -98,8 +98,9 @@ impl TrayUi {
 
     fn run(&self, action: Action) {
         let state = &self.state;
+        // In one step: the settings window may flip it at the same moment.
         let flip = |flag: &std::sync::atomic::AtomicBool| {
-            flag.store(!flag.load(Ordering::Relaxed), Ordering::Relaxed)
+            flag.fetch_xor(true, Ordering::Relaxed);
         };
         match action {
             Action::Settings => state.settings_toggle.store(true, Ordering::Relaxed),
