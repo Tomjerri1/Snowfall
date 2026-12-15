@@ -2349,6 +2349,19 @@ impl Snow {
         self.cursor = None;
     }
 
+    /// Follows the overlay to a new size after the displays changed. `shift` is how far overlay-local coordinates
+    /// move (the old origin minus the new one), so flakes stay where they were on screen. Piles follow their
+    /// segments, which the caller rebuilds in the new coordinates.
+    pub fn resize(&mut self, width: f32, height: f32, shift: (f32, f32)) {
+        self.width = width;
+        self.height = height;
+        for flake in &mut self.flakes {
+            flake.x += shift.0;
+            flake.y += shift.1;
+        }
+        self.cursor = None;
+    }
+
     /// Sets the radius of windows' rounded top corners (0 for square ones), as the display scale has it. The snow
     /// on every window lies down corners that size.
     pub fn set_corner_radius(&mut self, radius: f32) {
@@ -2647,6 +2660,20 @@ mod tests {
             let v = 0.8 + i as f32 * 0.1;
             assert!(Snow::get_bucket_idx(v) <= 7);
         }
+    }
+
+    #[test]
+    fn resizing_keeps_flakes_in_place_on_screen() {
+        let mut s = Snow::new(800.0, 600.0, 10);
+        let before: Vec<(f32, f32)> = s.flakes.iter().map(|f| (f.x, f.y)).collect();
+        // A display added to the left and above moves the overlay origin by (-1920, -200).
+        s.resize(2720.0, 800.0, (1920.0, 200.0));
+        assert_eq!((s.width, s.height), (2720.0, 800.0));
+        for (flake, (x, y)) in s.flakes.iter().zip(before) {
+            assert_eq!((flake.x, flake.y), (x + 1920.0, y + 200.0));
+        }
+        s.update(0.016, &[seg(Some(1), 2000.0, 2400.0, 700.0)]);
+        assert!(s.flakes.iter().all(|f| f.x.is_finite() && f.y.is_finite()));
     }
 
     #[test]

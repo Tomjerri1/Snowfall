@@ -79,10 +79,7 @@ impl Overlay {
 
             let _ = RegisterClassW(&wnd_class);
 
-            let origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            let (origin_x, origin_y, width, height) = virtual_screen();
 
             let ex_style = WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
@@ -116,26 +113,8 @@ impl Overlay {
             let hdc = GetDC(hwnd);
             let hmem_dc = CreateCompatibleDC(hdc);
 
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    biHeight: -height, // top-down
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    biSizeImage: 0,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                },
-                bmiColors: [Default::default(); 1],
-            };
-
-            let mut bits_ptr: *mut c_void = std::ptr::null_mut();
-            let hbmp = CreateDIBSection(hmem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0)
-                .expect("Failed to create DIB section");
+            let (hbmp, bits_ptr) =
+                create_dib(hmem_dc, width, height).expect("Failed to create DIB section");
 
             let old_bmp = SelectObject(hmem_dc, HGDIOBJ(hbmp.0));
 
@@ -168,6 +147,33 @@ impl Overlay {
 
     pub fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+
+    /// Follows a change of the virtual screen (a display added, removed, rearranged or set to another resolution):
+    /// gives the overlay the new size and place. Returns whether anything changed. The new buffer starts transparent.
+    pub fn update_bounds(&mut self) -> bool {
+        let (x, y, width, height) = unsafe { virtual_screen() };
+        if (x, y, width, height) == (self.origin_x, self.origin_y, self.width, self.height)
+            || width <= 0
+            || height <= 0
+        {
+            return false;
+        }
+        // SAFETY: `hmem_dc` is this overlay's memory DC; the old bitmap is deselected before it is deleted.
+        unsafe {
+            let Some((hbmp, bits)) = create_dib(self.hmem_dc, width, height) else {
+                return false;
+            };
+            SelectObject(self.hmem_dc, HGDIOBJ(hbmp.0));
+            let _ = DeleteObject(HGDIOBJ(self.hbmp.0));
+            self.hbmp = hbmp;
+            self.bits = bits;
+        }
+        self.origin_x = x;
+        self.origin_y = y;
+        self.width = width;
+        self.height = height;
+        true
     }
 
     pub fn pixmap_mut(&mut self) -> tiny_skia::PixmapMut<'_> {
@@ -230,6 +236,43 @@ impl Overlay {
             !QUIT_REQUESTED
         }
     }
+}
+
+/// The virtual screen (all displays) as (left, top, width, height).
+unsafe fn virtual_screen() -> (i32, i32, i32, i32) {
+    (
+        GetSystemMetrics(SM_XVIRTUALSCREEN),
+        GetSystemMetrics(SM_YVIRTUALSCREEN),
+        GetSystemMetrics(SM_CXVIRTUALSCREEN),
+        GetSystemMetrics(SM_CYVIRTUALSCREEN),
+    )
+}
+
+/// A top-down 32-bit DIB section of `width` x `height` pixels for `hdc`, and its pixels (zeroed by the system).
+unsafe fn create_dib(hdc: HDC, width: i32, height: i32) -> Option<(HBITMAP, *mut c_void)> {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [Default::default(); 1],
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+    if bits.is_null() {
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        return None;
+    }
+    Some((hbmp, bits))
 }
 
 impl Drop for Overlay {

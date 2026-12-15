@@ -56,6 +56,14 @@ fn build_local_segments(
         .collect()
 }
 
+/// The simulation's size for an overlay covering `bounds`.
+fn snow_size(bounds: ScreenBounds) -> (f32, f32) {
+    let (width, height) = (bounds.2 - bounds.0, bounds.3 - bounds.1);
+    let w = if width > 0 { width as f32 } else { 1920.0 };
+    let h = if height > 0 { height as f32 } else { 1080.0 };
+    (w, h)
+}
+
 fn main() {
     let debug_mode = std::env::args().any(|arg| arg == "--debug");
     let dump_mode = std::env::args().any(|arg| arg == "--dump");
@@ -75,12 +83,9 @@ fn main() {
         return;
     }
 
-    let bounds = backend.bounds();
-    let (origin_x, origin_y) = (bounds.0, bounds.1);
-    let (width, height) = (bounds.2 - bounds.0, bounds.3 - bounds.1);
-
-    let w = if width > 0 { width as f32 } else { 1920.0 };
-    let h = if height > 0 { height as f32 } else { 1080.0 };
+    let mut bounds = backend.bounds();
+    let (mut origin_x, mut origin_y) = (bounds.0, bounds.1);
+    let (w, h) = snow_size(bounds);
 
     let mut snow = Snow::new(w, h, 400);
 
@@ -655,6 +660,21 @@ fn main() {
             }
             // The display scale, and with it the windows' corner radius, may change while running.
             snow.set_corner_radius(backend.corner_radius());
+            // So may the displays themselves: the overlay then covers the new virtual screen.
+            if backend.update_bounds() {
+                let new_bounds = backend.bounds();
+                let (w, h) = snow_size(new_bounds);
+                let shift = (
+                    (bounds.0 - new_bounds.0) as f32,
+                    (bounds.1 - new_bounds.1) as f32,
+                );
+                snow.resize(w, h, shift);
+                bounds = new_bounds;
+                (origin_x, origin_y) = (bounds.0, bounds.1);
+                prev_cursor_pos = None;
+                // Rebuild the windows and segments in the new coordinates on the next frame.
+                last_snapshot_time = Instant::now() - safety_interval;
+            }
             refresh_checked = Instant::now();
         }
 

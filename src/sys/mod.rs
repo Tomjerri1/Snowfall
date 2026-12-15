@@ -54,6 +54,9 @@ pub trait Backend: Sized {
 
     /// Virtual screen covered by the overlay.
     fn bounds(&self) -> ScreenBounds;
+    /// Follows a change of the virtual screen (a display added, removed, rearranged or set to another resolution):
+    /// resizes and moves the overlay to cover it. Returns whether `bounds` changed; the new pixels start transparent.
+    fn update_bounds(&mut self) -> bool;
     /// All monitors, primary first.
     fn monitors(&self) -> Vec<Monitor>;
     /// Pixels of the overlay as premultiplied BGRA, `bounds()` wide and high.

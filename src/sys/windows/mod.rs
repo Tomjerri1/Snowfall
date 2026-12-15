@@ -113,6 +113,10 @@ impl Backend for WindowsBackend {
         self.overlay.bounds()
     }
 
+    fn update_bounds(&mut self) -> bool {
+        self.overlay.update_bounds()
+    }
+
     fn monitors(&self) -> Vec<Monitor> {
         monitors::monitors(self.overlay.bounds())
     }

@@ -51,11 +51,7 @@ impl Overlay {
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
 
-        // Cocoa window frames are measured from the bottom of the primary screen.
-        let frame = NSRect::new(
-            NSPoint::new(left as f64, layout.quartz_y(bottom as f64)),
-            NSSize::new(width as f64, height as f64),
-        );
+        let frame = frame(layout);
         // SAFETY: a plain borderless window created on the main thread with valid arguments.
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -88,23 +84,7 @@ impl Overlay {
         layer.setOpaque(false);
         layer.setContentsScale(1.0);
 
-        let space = CGColorSpace::new_device_rgb().ok_or("cannot create a color space")?;
-        let mut buf = vec![0u8; width as usize * height as usize * 4];
-        let bitmap_info =
-            CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
-        // SAFETY: `buf` is `width * height * 4` bytes and outlives the context, which is dropped first.
-        let context = unsafe {
-            CGBitmapContextCreate(
-                buf.as_mut_ptr().cast::<c_void>(),
-                width as usize,
-                height as usize,
-                8,
-                width as usize * 4,
-                Some(&space as &CGColorSpace),
-                bitmap_info,
-            )
-        }
-        .ok_or("cannot create a bitmap context")?;
+        let (context, buf) = bitmap(width, height)?;
 
         window.orderFrontRegardless();
 
@@ -119,6 +99,27 @@ impl Overlay {
             origin: (left, top),
             visible: true,
         })
+    }
+
+    /// Gives the overlay `layout`'s virtual screen, which changes when a display is added, removed, rearranged or set
+    /// to another resolution. Returns whether it changed.
+    pub fn update_bounds(&mut self, layout: &Layout) -> bool {
+        let (left, top, right, bottom) = layout.bounds;
+        let (width, height) = (right - left, bottom - top);
+        if layout.bounds == self.bounds() || width <= 0 || height <= 0 {
+            return false;
+        }
+        let Ok((context, buf)) = bitmap(width, height) else {
+            return false;
+        };
+        // The old context goes first: it points into the old buffer.
+        self.context = context;
+        self.buf = buf;
+        self.width = width;
+        self.height = height;
+        self.origin = (left, top);
+        self.window.setFrame_display(frame(layout), true);
+        true
     }
 
     /// Virtual screen as (left, top, right, bottom) in Quartz coordinates.
@@ -186,6 +187,40 @@ impl Overlay {
             }
         }
     }
+}
+
+/// The window frame covering `layout`'s virtual screen. Cocoa frames are measured from the bottom of the primary
+/// screen.
+fn frame(layout: &Layout) -> NSRect {
+    let (left, top, right, bottom) = layout.bounds;
+    NSRect::new(
+        NSPoint::new(left as f64, layout.quartz_y(bottom as f64)),
+        NSSize::new((right - left) as f64, (bottom - top) as f64),
+    )
+}
+
+/// A transparent premultiplied BGRA buffer of `width` x `height` pixels and a bitmap context drawing into it. The
+/// buffer must outlive the context and never be reallocated.
+fn bitmap(width: i32, height: i32) -> Result<(CFRetained<CGContext>, Vec<u8>), String> {
+    let space = CGColorSpace::new_device_rgb().ok_or("cannot create a color space")?;
+    let mut buf = vec![0u8; width as usize * height as usize * 4];
+    let bitmap_info =
+        CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
+    // SAFETY: `buf` is `width * height * 4` bytes; its heap allocation does not move when the Vec is moved, and the
+    // caller keeps it alive and unchanged in size for as long as the context.
+    let context = unsafe {
+        CGBitmapContextCreate(
+            buf.as_mut_ptr().cast::<c_void>(),
+            width as usize,
+            height as usize,
+            8,
+            width as usize * 4,
+            Some(&space as &CGColorSpace),
+            bitmap_info,
+        )
+    }
+    .ok_or("cannot create a bitmap context")?;
+    Ok((context, buf))
 }
 
 impl Drop for Overlay {
