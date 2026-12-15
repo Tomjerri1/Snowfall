@@ -82,6 +82,8 @@ pub struct SettingsWindow {
     view: SettingsView,
     actions: Actions,
     scale: f32,
+    /// The largest scale at which the window still fits the primary monitor's work area.
+    max_scale: f32,
     width: u16,
     height: u16,
     visible: bool,
@@ -100,13 +102,12 @@ impl SettingsWindow {
         let a = &c.atoms;
         let screen = c.screen();
         let (depth, visual) = (screen.root_depth, screen.root_visual);
-        let mut scale = desktop_scale(&c);
-        if let Some(m) = monitors.first() {
-            let room = (m.work_bottom - m.work_top - 60) as f32 / CLIENT_HEIGHT as f32;
-            if room > 0.5 {
-                scale = scale.min(room);
-            }
-        }
+        let max_scale = monitors
+            .first()
+            .map(|m| (m.work_bottom - m.work_top - 60) as f32 / CLIENT_HEIGHT as f32)
+            .filter(|room| *room > 0.5)
+            .unwrap_or(f32::MAX);
+        let scale = desktop_scale(&c).min(max_scale);
         let width = (CLIENT_WIDTH as f32 * scale).round() as u16;
         let height = (CLIENT_HEIGHT as f32 * scale).round() as u16;
         let err = |e: x11rb::errors::ConnectionError| e.to_string();
@@ -215,6 +216,7 @@ impl SettingsWindow {
             view: SettingsView::new(Fonts::load()),
             actions: linux_actions(),
             scale,
+            max_scale,
             width,
             height,
             visible: false,
@@ -269,9 +271,45 @@ impl SettingsWindow {
         )
     }
 
+    /// Follows a change of the desktop's scale (`Xft.dpi`), which the desktop announces by rewriting the root
+    /// window's X resources: resizes the window and redraws it.
+    fn rescale(&mut self) {
+        let scale = desktop_scale(&self.c).min(self.max_scale);
+        if (scale - self.scale).abs() < 0.01 {
+            return;
+        }
+        self.scale = scale;
+        self.width = (CLIENT_WIDTH as f32 * scale).round() as u16;
+        self.height = (CLIENT_HEIGHT as f32 * scale).round() as u16;
+        let (w, h) = (i32::from(self.width), i32::from(self.height));
+        let hints = WmSizeHints {
+            min_size: Some((w, h)),
+            max_size: Some((w, h)),
+            ..WmSizeHints::new()
+        };
+        let _ = hints.set_normal_hints(&self.c.conn, self.window);
+        let _ = self.c.conn.configure_window(
+            self.window,
+            &ConfigureWindowAux::new()
+                .width(u32::from(self.width))
+                .height(u32::from(self.height)),
+        );
+        let _ = self.c.conn.flush();
+        self.view.release();
+        self.place = None;
+        self.dirty = true;
+    }
+
     /// Handles `event` if it is for this window. Returns whether it was.
     pub fn handle_event(&mut self, state: &Arc<AppState>, event: &Event) -> bool {
         let a = &self.c.atoms;
+        if let Event::PropertyNotify(ev) = event {
+            if ev.window == self.c.root && ev.atom == u32::from(AtomEnum::RESOURCE_MANAGER) {
+                self.rescale();
+            }
+            // Other parts (the tracker) may want root property changes too.
+            return false;
+        }
         match event {
             Event::Expose(ev) if ev.window == self.window => self.dirty = true,
             Event::ButtonPress(ev) if ev.event == self.window && ev.detail == 1 => {
