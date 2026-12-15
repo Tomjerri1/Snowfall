@@ -10,6 +10,7 @@ mod overlay;
 mod screens;
 mod tracker;
 mod tray;
+mod vsync;
 
 use crate::app::AppState;
 use crate::geometry::{Monitor, WinRect, WindowInfo};
@@ -38,6 +39,8 @@ pub struct MacBackend {
     /// Keeps the hotkey registered for as long as the backend lives.
     hotkey: Option<(GlobalHotKeyManager, HotKey)>,
     layout: RefCell<(Instant, Layout)>,
+    /// `None` if Core Video has no display link for us: frames are then paced by sleeping.
+    vsync: Option<vsync::DisplayLink>,
 }
 
 fn fatal(message: String) -> ! {
@@ -111,6 +114,7 @@ impl Backend for MacBackend {
             tray,
             hotkey,
             layout: RefCell::new((Instant::now(), layout)),
+            vsync: vsync::DisplayLink::new(),
         }
     }
 
@@ -206,7 +210,7 @@ impl Backend for MacBackend {
     fn set_high_priority(&mut self, _on: bool) {}
 
     fn wait_vsync(&mut self) -> bool {
-        false
+        self.vsync.as_mut().is_some_and(|link| link.wait())
     }
 
     fn dump_windows(&self) -> String {
