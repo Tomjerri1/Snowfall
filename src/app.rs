@@ -7,8 +7,6 @@ pub const FPS_AUTO: usize = 0;
 /// Frame-rate choices offered in the settings, `FPS_AUTO` last.
 pub const FPS_CHOICES: [usize; 4] = [20, 30, 60, FPS_AUTO];
 
-// The update fields are only used by the Windows settings window so far.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub struct AppState {
     pub paused: AtomicBool,
     /// No new snow falls; the snow that has landed stays.
