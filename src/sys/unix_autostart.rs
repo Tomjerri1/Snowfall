@@ -12,11 +12,12 @@
 const LAUNCH_AGENT_LABEL: &str = "io.github.tomjerri1.snowfall";
 
 /// `path` as a quoted argument of a desktop entry's `Exec` key. Inside the quotes `"`, `` ` ``, `$` and `\` are
-/// escaped with a backslash; then, as for any string value, every backslash is doubled; `%` (a field code) becomes
-/// `%%`. `None` for a path that cannot be written on one line.
+/// escaped with a backslash; then, as for any string value, every backslash is doubled. `None` for a path that
+/// cannot be written on one line, or that holds a `%`: the spec escapes it as `%%`, but GLib looks the program up
+/// before it undoes that, so GNOME would not start it.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn exec_argument(path: &str) -> Option<String> {
-    if path.contains(['\n', '\r']) {
+    if path.contains(['\n', '\r', '%']) {
         return None;
     }
     let mut quoted = String::from("\"");
@@ -27,7 +28,6 @@ fn exec_argument(path: &str) -> Option<String> {
                 quoted.push(c);
             }
             '\\' => quoted.push_str("\\\\\\\\"),
-            '%' => quoted.push_str("%%"),
             _ => quoted.push(c),
         }
     }
@@ -55,9 +55,12 @@ fn desktop_entry(exe: &str) -> Option<String> {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn desktop_entry_enabled(text: &str) -> bool {
     !text.lines().any(|line| {
-        let line = line.trim().replace(' ', "");
-        line.eq_ignore_ascii_case("Hidden=true")
-            || line.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        (key == "Hidden" && value.eq_ignore_ascii_case("true"))
+            || (key == "X-GNOME-Autostart-enabled" && value.eq_ignore_ascii_case("false"))
     })
 }
 
@@ -110,7 +113,12 @@ mod files {
     fn entry() -> Option<(PathBuf, Option<String>)> {
         let home = || std::env::var_os("HOME").map(PathBuf::from);
         let exe = std::env::current_exe().ok();
-        let exe = exe.as_ref().and_then(|p| p.to_str());
+        // After an update replaced the binary, Linux reports the running one as `<path> (deleted)`: the new binary
+        // is at `<path>`.
+        let exe = exe
+            .as_ref()
+            .and_then(|p| p.to_str())
+            .map(|p| p.strip_suffix(" (deleted)").unwrap_or(p));
         #[cfg(target_os = "macos")]
         {
             let path = home()?
@@ -158,9 +166,13 @@ mod files {
             return false;
         };
         // Written whole to a file of its own, then renamed over the entry: the desktop never reads half a file.
+        // Readable by all, writable only by the owner, whatever the umask: launchd ignores an agent that others
+        // can write to.
+        use std::os::unix::fs::PermissionsExt;
         let tmp = path.with_extension("tmp");
         std::fs::create_dir_all(dir).is_ok()
             && std::fs::write(&tmp, contents).is_ok()
+            && std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).is_ok()
             && std::fs::rename(&tmp, &path).is_ok()
     }
 }
@@ -179,9 +191,10 @@ mod tests {
             "\"/opt/snowfall/snowfall\""
         );
         assert_eq!(
-            exec_argument("/home/a b/$x`y\"z\\w%v").unwrap(),
-            "\"/home/a b/\\\\$x\\\\`y\\\\\"z\\\\\\\\w%%v\""
+            exec_argument("/home/a b/$x`y\"z\\w").unwrap(),
+            "\"/home/a b/\\\\$x\\\\`y\\\\\"z\\\\\\\\w\""
         );
+        assert!(exec_argument("/tmp/100%done/snowfall").is_none());
         assert!(exec_argument("/tmp/bad\nname").is_none());
     }
 
@@ -200,6 +213,7 @@ mod tests {
         assert!(!desktop_entry_enabled(
             "[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n"
         ));
+        assert!(!desktop_entry_enabled("[Desktop Entry]\nHidden\t=\ttrue\n"));
         assert!(desktop_entry_enabled("[Desktop Entry]\nHidden=false\n"));
     }
 
