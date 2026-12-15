@@ -58,6 +58,10 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
+  // Ask a running Snowfall to close (it saves its settings on the way out), give it a moment, and only then end
+  // whatever is left.
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM snowfall.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+    Sleep(1500);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM snowfall.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
 end;

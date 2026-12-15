@@ -31,11 +31,10 @@ pub fn start(state: &Arc<AppState>, tag: String, done: impl FnOnce() + Send + 's
         .store(STATE_DOWNLOADING, Ordering::Release);
     let state = state.clone();
     std::thread::spawn(move || {
+        // Saved before the installer starts: it may end this process before the frame loop has quit.
+        crate::config::save(&state);
         match download_and_run(&tag) {
-            Ok(()) => {
-                crate::config::save(&state);
-                state.quit.store(true, Ordering::Relaxed);
-            }
+            Ok(()) => state.quit.store(true, Ordering::Relaxed),
             Err(_) => state
                 .update_state
                 .store(STATE_UPDATE_FAILED, Ordering::Release),
@@ -45,7 +44,8 @@ pub fn start(state: &Arc<AppState>, tag: String, done: impl FnOnce() + Send + 's
 }
 
 fn download_and_run(tag: &str) -> Result<(), String> {
-    if !is_safe_tag(tag) {
+    // Only ever forward: the release must be strictly newer than this build.
+    if !is_safe_tag(tag) || !crate::update::is_newer(env!("CARGO_PKG_VERSION"), tag) {
         return Err("unexpected tag".into());
     }
     let name = format!("snowfall-{tag}-windows-x64-setup.exe");
