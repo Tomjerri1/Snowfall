@@ -183,6 +183,29 @@ impl Overlay {
             .expect("Failed to create PixmapMut from DIB bits")
     }
 
+    /// Makes `rect` (screen pixels) fully transparent in the next frame.
+    pub fn clear_screen_rect(&mut self, rect: windows::Win32::Foundation::RECT) {
+        if self.bits.is_null() {
+            return;
+        }
+        let left = (rect.left - self.origin_x).clamp(0, self.width) as usize;
+        let right = (rect.right - self.origin_x).clamp(0, self.width) as usize;
+        let top = (rect.top - self.origin_y).clamp(0, self.height) as usize;
+        let bottom = (rect.bottom - self.origin_y).clamp(0, self.height) as usize;
+        if left >= right || top >= bottom {
+            return;
+        }
+        let stride = self.width as usize * 4;
+        // SAFETY: `bits` is the DIB section of `width * height` 32-bit pixels, and the rows and columns are
+        // clamped to it.
+        let pixels = unsafe {
+            std::slice::from_raw_parts_mut(self.bits as *mut u8, stride * self.height as usize)
+        };
+        for row in top..bottom {
+            pixels[row * stride + left * 4..row * stride + right * 4].fill(0);
+        }
+    }
+
     pub fn present(&mut self) {
         if self.width <= 0 || self.height <= 0 || self.bits.is_null() {
             return;
