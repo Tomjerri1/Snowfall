@@ -28,6 +28,7 @@ type FlagField = fn(&AppState) -> &AtomicBool;
 #[derive(Clone, Copy)]
 enum Action {
     Pause,
+    Autostart,
     Clear,
     Update,
     Quit,
@@ -51,6 +52,7 @@ pub struct TrayUi {
     state: Arc<AppState>,
     actions: HashMap<MenuId, Action>,
     pause: CheckMenuItem,
+    autostart: CheckMenuItem,
     update: MenuItem,
     radios: Vec<Radio>,
     flags: Vec<Flag>,
@@ -149,6 +151,8 @@ impl TrayUi {
         add(&accumulate)?;
         add(&flag(&mut b, "Height limit", |s| &s.height_limit))?;
         add(&flag(&mut b, "Mouse pushes snow", |s| &s.mouse_flakes))?;
+        let autostart = b.check("Autostart", Action::Autostart);
+        add(&autostart)?;
         add(&sep())?;
 
         let update = b.button("Check for updates", Action::Update);
@@ -169,6 +173,7 @@ impl TrayUi {
             state,
             actions: b.actions,
             pause,
+            autostart,
             update,
             radios,
             flags,
@@ -198,6 +203,9 @@ impl TrayUi {
             Action::Pause => {
                 let paused = state.paused.load(Ordering::Relaxed);
                 state.paused.store(!paused, Ordering::Relaxed);
+            }
+            Action::Autostart => {
+                crate::sys::unix_autostart::set_enabled(!crate::sys::unix_autostart::is_enabled());
             }
             Action::Clear => state.clear_requested.store(true, Ordering::Relaxed),
             Action::Quit => state.quit.store(true, Ordering::Relaxed),
@@ -233,6 +241,9 @@ impl TrayUi {
         let state = &self.state;
 
         self.pause.set_checked(state.paused.load(Ordering::Relaxed));
+        // Read from the LaunchAgent file, which may also be removed by hand.
+        self.autostart
+            .set_checked(crate::sys::unix_autostart::is_enabled());
         for radio in &self.radios {
             let selected = nearest(radio.presets, (radio.field)(state).load(Ordering::Relaxed));
             for (index, item) in radio.items.iter().enumerate() {
