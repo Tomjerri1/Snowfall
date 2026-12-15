@@ -93,8 +93,12 @@ pub fn format_settings(state: &AppState) -> String {
     )
 }
 
-/// Saves current settings. Errors are ignored (settings are best-effort).
+/// Saves current settings. Errors are ignored (settings are best-effort). Saves from different threads (the frame
+/// loop, the updater) run one at a time, each taking its snapshot under the lock, so the last to finish wrote the
+/// newest settings.
 pub fn save(state: &AppState) {
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     let Some(path) = config_path() else { return };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
