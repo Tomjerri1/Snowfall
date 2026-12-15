@@ -125,8 +125,21 @@ pub fn take_minimized() -> Vec<isize> {
     }
 }
 
+/// The window being dragged, or 0. A window destroyed mid-drag (its process ended) never sends
+/// `EVENT_SYSTEM_MOVESIZEEND`, so the drag also ends once the window is gone.
 pub fn get_moving_hwnd() -> isize {
-    MOVING_HWND.load(Ordering::Relaxed)
+    let hwnd = MOVING_HWND.load(Ordering::Relaxed);
+    if hwnd != 0 && !unsafe { IsWindow(HWND(hwnd as *mut c_void)) }.as_bool() {
+        // Unless a new drag has started in the meantime.
+        if MOVING_HWND
+            .compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            DIRTY.store(true, Ordering::Relaxed);
+        }
+        return 0;
+    }
+    hwnd
 }
 
 pub fn read_rect(hwnd_val: isize) -> Option<WinRect> {
@@ -689,4 +702,20 @@ pub fn dump_all(own: HWND) -> String {
     }
 
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_ends_when_its_window_is_gone() {
+        // Not a window handle: like the handle of a window destroyed while it was dragged.
+        let gone = 0x7FFF_FFF0;
+        MOVING_HWND.store(gone, Ordering::Relaxed);
+        DIRTY.store(false, Ordering::Relaxed);
+        assert_eq!(get_moving_hwnd(), 0);
+        assert_eq!(MOVING_HWND.load(Ordering::Relaxed), 0);
+        assert!(DIRTY.load(Ordering::Relaxed));
+    }
 }

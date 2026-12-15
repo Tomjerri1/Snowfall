@@ -1,7 +1,7 @@
 //! Tray module for system tray icon and menu handling.
 
 use crate::app::AppState;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM};
@@ -14,13 +14,14 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CheckMenuItem, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetMessageW, GetWindowLongPtrW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu, TranslateMessage, UnregisterClassW,
-    GWLP_USERDATA, HICON, HWND_MESSAGE, ICONINFO, IDI_APPLICATION, MF_BYCOMMAND, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    AppendMenuW, ChangeWindowMessageFilterEx, CheckMenuItem, CreateIconIndirect, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu,
+    TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, ICONINFO, IDI_APPLICATION,
+    MF_BYCOMMAND, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
@@ -28,6 +29,10 @@ pub const TRAY_ID: u32 = 1;
 
 /// HWND of the tray message window, 0 until the tray thread has created it.
 pub static TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
+/// The message Explorer broadcasts when it has (re)created the taskbar, 0 until registered.
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// HICON shown in the notification area, 0 until the tray thread has created it.
+static TRAY_HICON: AtomicUsize = AtomicUsize::new(0);
 
 pub struct TrayIcon {
     hwnd: HWND,
@@ -37,31 +42,37 @@ pub struct TrayIcon {
 impl TrayIcon {
     pub fn new(hwnd: HWND) -> Self {
         let hicon = unsafe { create_tray_icon() };
-        unsafe {
-            let mut nid = NOTIFYICONDATAW {
-                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: hwnd,
-                uID: TRAY_ID,
-                uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-                uCallbackMessage: WM_TRAY_CALLBACK,
-                hIcon: hicon,
-                ..Default::default()
-            };
+        TRAY_HICON.store(hicon.0 as usize, Ordering::Release);
+        add_icon(hwnd, hicon);
+        Self { hwnd, hicon }
+    }
+}
 
-            let tip = windows::core::w!("Snowfall");
-            let dest = &mut nid.szTip;
-            for (i, &c) in tip.as_wide().iter().enumerate() {
-                if i < dest.len() - 1 {
-                    dest[i] = c;
-                } else {
-                    break;
-                }
+/// Puts the icon into the notification area: at start, and again whenever Explorer has restarted, since a new
+/// taskbar has none of the old icons.
+fn add_icon(hwnd: HWND, hicon: HICON) {
+    unsafe {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: TRAY_ID,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_TRAY_CALLBACK,
+            hIcon: hicon,
+            ..Default::default()
+        };
+
+        let tip = windows::core::w!("Snowfall");
+        let dest = &mut nid.szTip;
+        for (i, &c) in tip.as_wide().iter().enumerate() {
+            if i < dest.len() - 1 {
+                dest[i] = c;
+            } else {
+                break;
             }
-
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         }
 
-        Self { hwnd, hicon }
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
     }
 }
 
@@ -107,6 +118,13 @@ unsafe extern "system" fn tray_wnd_proc(
             PostQuitMessage(0);
             LRESULT(0)
         }
+        _ if msg != 0 && msg == WM_TASKBAR_CREATED.load(Ordering::Relaxed) => {
+            let hicon = TRAY_HICON.load(Ordering::Acquire);
+            if hicon != 0 {
+                add_icon(hwnd, HICON(hicon as *mut std::ffi::c_void));
+            }
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -130,22 +148,33 @@ pub fn spawn_tray_thread(state: Arc<AppState>) -> JoinHandle<()> {
         };
 
         let _ = RegisterClassW(&wnd_class);
+        WM_TASKBAR_CREATED.store(
+            RegisterWindowMessageW(windows::core::w!("TaskbarCreated")),
+            Ordering::Relaxed,
+        );
 
+        // A hidden top-level window, not a message-only one: only top-level windows receive the "TaskbarCreated"
+        // broadcast that tells the icon to come back after Explorer restarts.
         let hwnd = CreateWindowExW(
-            Default::default(),
+            WS_EX_TOOLWINDOW,
             class_name,
             windows::core::w!("SnowfallTrayWindow"),
-            Default::default(),
+            WS_POPUP,
             0,
             0,
             0,
             0,
-            HWND_MESSAGE,
+            None,
             None,
             hinstance,
             None,
         )
         .expect("Failed to create tray window");
+        // Let the broadcast through even when Snowfall runs elevated and Explorer does not.
+        let msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+        if msg != 0 {
+            let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
+        }
 
         TRAY_HWND.store(hwnd.0 as usize, Ordering::Release);
 
@@ -163,6 +192,7 @@ pub fn spawn_tray_thread(state: Arc<AppState>) -> JoinHandle<()> {
             DispatchMessageW(&msg);
         }
 
+        TRAY_HICON.store(0, Ordering::Release);
         drop(tray_icon);
 
         let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
