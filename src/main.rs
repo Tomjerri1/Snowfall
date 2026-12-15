@@ -6,7 +6,13 @@ mod app;
 mod config;
 mod geometry;
 mod snow;
+// The settings window of Linux and macOS; Windows has its own, drawn with GDI. Tests run it everywhere.
+// Linux only so far; macOS follows.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+mod settings_view;
 mod sys;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod tile_icons;
 mod update;
 
 use geometry::{Accumulate, Monitor, Segment, WindowInfo};
@@ -76,6 +82,11 @@ fn main() {
 
     let state = std::sync::Arc::new(app::AppState::new());
     config::load(&state);
+    // Linux: open the settings window right away, without the tray (which needs D-Bus).
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if std::env::args().any(|arg| arg == "--settings") {
+        state.settings_toggle.store(true, Ordering::Relaxed);
+    }
     let mut backend = PlatformBackend::start(state.clone());
 
     if dump_mode {

@@ -9,6 +9,7 @@
 mod conn;
 mod monitors;
 mod overlay;
+mod settings_window;
 mod shm;
 mod tracker;
 mod tray;
@@ -18,6 +19,7 @@ use crate::geometry::{Monitor, WinRect, WindowInfo};
 use crate::sys::{Backend, ScreenBounds, WindowId};
 use conn::Conn;
 use overlay::Overlay;
+use settings_window::SettingsWindow;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracker::Tracker;
@@ -62,6 +64,9 @@ pub struct X11Backend {
     quit_keycode: Option<Keycode>,
     quit: bool,
     tray: Option<ksni::blocking::Handle<SnowTray>>,
+    state: Arc<AppState>,
+    /// Created the first time it is opened.
+    settings: Option<SettingsWindow>,
     monitors: Mutex<Option<(Instant, Vec<Monitor>)>>,
     /// `None` if the X server has no Present extension: frames are then paced by sleeping.
     vsync: Option<Vsync>,
@@ -125,6 +130,11 @@ impl X11Backend {
     }
 
     fn handle_event(&mut self, event: Event) {
+        if let Some(settings) = &mut self.settings {
+            if settings.handle_event(&self.state, &event) {
+                return;
+            }
+        }
         match event {
             Event::KeyPress(ev) if Some(ev.detail) == self.quit_keycode => self.quit = true,
             Event::ShmCompletion(_) => self.overlay.shm_completed(),
@@ -146,7 +156,7 @@ impl Backend for X11Backend {
             None => eprintln!("snowfall: no key for Q found, the Ctrl+Alt+Q hotkey is disabled"),
         }
 
-        let tray = tray::spawn(state);
+        let tray = tray::spawn(state.clone());
 
         Self {
             c,
@@ -156,6 +166,8 @@ impl Backend for X11Backend {
             quit_keycode,
             quit: false,
             tray,
+            state,
+            settings: None,
             monitors: Mutex::new(None),
             vsync,
         }
@@ -203,6 +215,10 @@ impl Backend for X11Backend {
     }
 
     fn present(&mut self) {
+        // The overlay lies above the settings window: no snow is drawn over it.
+        if let Some(rect) = self.settings.as_mut().and_then(|s| s.screen_rect()) {
+            self.overlay.clear_rect(rect);
+        }
         self.overlay.present();
     }
 
@@ -214,6 +230,29 @@ impl Backend for X11Backend {
                 // The connection to the X server is gone.
                 Err(_) => return false,
             }
+        }
+        if self
+            .state
+            .settings_toggle
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            if self.settings.is_none() {
+                let monitors = self.monitors();
+                match SettingsWindow::new(self.c.clone(), &monitors) {
+                    Ok(window) => {
+                        self.tracker.ignore_settings_window(window.window());
+                        self.settings = Some(window);
+                    }
+                    Err(e) => eprintln!("snowfall: cannot open the settings window: {e}"),
+                }
+            }
+            let monitors = self.monitors();
+            if let Some(settings) = &mut self.settings {
+                settings.toggle(&monitors);
+            }
+        }
+        if let Some(settings) = &mut self.settings {
+            settings.tick(&self.state);
         }
         !self.quit
     }

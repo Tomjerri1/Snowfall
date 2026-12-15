@@ -15,6 +15,9 @@ pub struct AppState {
     /// Frames per second, or `FPS_AUTO` to follow the display refresh rate.
     pub target_fps: AtomicUsize,
     pub clear_requested: AtomicBool,
+    /// Set by the Linux and macOS tray to open or close the settings window, which the frame loop's thread owns.
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+    pub settings_toggle: AtomicBool,
     pub quit: AtomicBool,
     pub opacity: AtomicUsize,
     pub strength: AtomicUsize,
@@ -35,6 +38,7 @@ impl AppState {
             target_flakes: AtomicUsize::new(400),
             target_fps: AtomicUsize::new(FPS_AUTO),
             clear_requested: AtomicBool::new(false),
+            settings_toggle: AtomicBool::new(false),
             quit: AtomicBool::new(false),
             opacity: AtomicUsize::new(100),
             strength: AtomicUsize::new(100),

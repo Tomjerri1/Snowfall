@@ -253,6 +253,22 @@ impl Overlay {
         self.shm_pending = false;
     }
 
+    /// Makes (left, top, right, bottom) on the root window fully transparent in the current frame: the settings
+    /// window lies below the overlay, and no snow is drawn over it.
+    pub fn clear_rect(&mut self, (left, top, right, bottom): (i32, i32, i32, i32)) {
+        let (w, h) = (i32::from(self.width), i32::from(self.height));
+        let (l, r) = (left.clamp(0, w) as usize, right.clamp(0, w) as usize);
+        let (t, b) = (top.clamp(0, h) as usize, bottom.clamp(0, h) as usize);
+        if l >= r || t >= b {
+            return;
+        }
+        let stride = self.width as usize * 4;
+        let pixels = self.pixels.as_mut_slice();
+        for row in t..b {
+            pixels[row * stride + l * 4..row * stride + r * 4].fill(0);
+        }
+    }
+
     /// Shows the pixel buffer in the window.
     pub fn present(&mut self) {
         if !self.visible {
@@ -281,15 +297,30 @@ impl Overlay {
                 self.shm_pending = sent.is_ok();
                 let _ = self.c.conn.flush();
             }
-            Pixels::Heap(buf) => {
-                put_image_in_bands(&self.c, self.window, self.gc, self.width, self.height, buf)
-            }
+            Pixels::Heap(buf) => put_image_in_bands(
+                &self.c,
+                self.window,
+                self.gc,
+                self.width,
+                self.height,
+                32,
+                buf,
+            ),
         }
     }
 }
 
-/// Uploads `buf` with `PutImage`, in horizontal bands that fit into one X request.
-fn put_image_in_bands(c: &Conn, window: Window, gc: Gcontext, width: u16, height: u16, buf: &[u8]) {
+/// Uploads `buf` (4 bytes a pixel) to a window of `depth` with `PutImage`, in horizontal bands that fit into one X
+/// request.
+pub(super) fn put_image_in_bands(
+    c: &Conn,
+    window: Window,
+    gc: Gcontext,
+    width: u16,
+    height: u16,
+    depth: u8,
+    buf: &[u8],
+) {
     {
         let row_bytes = width as usize * 4;
         // A PutImage request has a 24-byte header; leave some more slack.
@@ -310,7 +341,7 @@ fn put_image_in_bands(c: &Conn, window: Window, gc: Gcontext, width: u16, height
                     0,
                     y as i16,
                     0,
-                    32,
+                    depth,
                     data,
                 )
                 .is_err()

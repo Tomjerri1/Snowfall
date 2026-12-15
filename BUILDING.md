@@ -70,4 +70,5 @@ Use these flags during local development to inspect bounds, profiling metrics, a
 | `--debug` | Visualizes the layout engine: draws detected window boundaries in red and computed snow landing edges in green. |
 | `--perf` | Streams per-second frame render and commit times to stdout. |
 | `--brushlog` | Outputs mouse-brush collision vectors and displacement stats to stdout. |
+| `--settings` | Linux: opens the settings window at start, also with no tray (no D-Bus session). |
 | `--dump` | After 5 seconds write a list of all top-level windows to `dump.txt` and exit, with the reason each one was accepted or rejected and the resulting landing segments. Contains window titles (where the platform exposes them), so do not share or commit this file. |
