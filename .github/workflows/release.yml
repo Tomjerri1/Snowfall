@@ -148,28 +148,30 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      # The app's updater runs an installer only with a valid signature from this key. Signing happens here, in a
-      # job that runs no third-party actions, so nothing else ever sees the key. What is signed is the installer's
-      # file name (which holds the version) and its SHA-256, so an older signed installer cannot pass for a newer
-      # one. The app holds the public half; a unit test checks it matches UPDATE_PUBLIC_KEY_HEX.
-      - name: Sign installer
+      # The app's updater installs a download only with a valid signature from this key: the Windows installer,
+      # and the Linux and macOS archives. Signing happens here, in a job that runs no third-party actions, so
+      # nothing else ever sees the key. What is signed is each file's name (which holds the version) and its
+      # SHA-256, so an older signed file cannot pass for a newer one. The app holds the public half; a unit test
+      # checks it matches UPDATE_PUBLIC_KEY_HEX.
+      - name: Sign downloads
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           UPDATE_PUBLIC_KEY_HEX: c35a299db9c67f08ca66a3cf0a9713b9e91504347cb95740539fa6ef7c6357646926d0b8f7fb61a0ee6da70064b72fcd378b078d6604798d5c6310b8723c5554
         run: |
           set -euo pipefail
           if [ -z "$UPDATE_SIGNING_KEY" ]; then echo "::error::UPDATE_SIGNING_KEY secret is not set"; exit 1; fi
-          setup="snowfall-$TAG-windows-x64-setup.exe"
           umask 077
           key="$RUNNER_TEMP/update_signing_key.pem"
+          trap 'rm -f "$key"' EXIT
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
           pub_hex=$(openssl ec -in "$key" -pubout -outform DER 2>/dev/null | tail -c 64 | od -An -tx1 -v | tr -d ' \n')
-          if [ "$pub_hex" != "$UPDATE_PUBLIC_KEY_HEX" ]; then rm -f "$key"; echo "::error::signing key does not match the app's public key"; exit 1; fi
-          printf '%s\n%s\n' "$setup" "$(sha256sum "dist/$setup" | cut -d' ' -f1)" > "$RUNNER_TEMP/signed.txt"
-          openssl dgst -sha256 -sign "$key" -out "dist/$setup.sig" "$RUNNER_TEMP/signed.txt"
+          if [ "$pub_hex" != "$UPDATE_PUBLIC_KEY_HEX" ]; then echo "::error::signing key does not match the app's public key"; exit 1; fi
           openssl ec -in "$key" -pubout -out "$RUNNER_TEMP/update_signing_pub.pem" 2>/dev/null
-          rm -f "$key"
-          openssl dgst -sha256 -verify "$RUNNER_TEMP/update_signing_pub.pem" -signature "dist/$setup.sig" "$RUNNER_TEMP/signed.txt"
+          for file in "snowfall-$TAG-windows-x64-setup.exe" "snowfall-$TAG-linux-x64.tar.gz" "snowfall-$TAG-macos-universal.tar.gz"; do
+            printf '%s\n%s\n' "$file" "$(sha256sum "dist/$file" | cut -d' ' -f1)" > "$RUNNER_TEMP/signed.txt"
+            openssl dgst -sha256 -sign "$key" -out "dist/$file.sig" "$RUNNER_TEMP/signed.txt"
+            openssl dgst -sha256 -verify "$RUNNER_TEMP/update_signing_pub.pem" -signature "dist/$file.sig" "$RUNNER_TEMP/signed.txt"
+          done
       - name: Publish release
         run: |
           body=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body)

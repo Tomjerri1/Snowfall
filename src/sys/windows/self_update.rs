@@ -18,18 +18,12 @@ use windows::Win32::Security::Cryptography::{
 };
 
 use crate::app::AppState;
-use crate::update::{STATE_DOWNLOADING, STATE_UPDATE_FAILED};
+use crate::update::{
+    is_safe_tag, signed_text, STATE_DOWNLOADING, STATE_UPDATE_FAILED, UPDATE_PUBLIC_KEY,
+};
 
 const DOWNLOAD_HOST: &str = "github.com";
 const RELEASES_PATH: &str = "/Tomjerri1/Snowfall/releases/download";
-
-/// The public key (P-256 point, X then Y) that release installers are signed with.
-const UPDATE_PUBLIC_KEY: [u8; 64] = [
-    0xc3, 0x5a, 0x29, 0x9d, 0xb9, 0xc6, 0x7f, 0x08, 0xca, 0x66, 0xa3, 0xcf, 0x0a, 0x97, 0x13, 0xb9,
-    0xe9, 0x15, 0x04, 0x34, 0x7c, 0xb9, 0x57, 0x40, 0x53, 0x9f, 0xa6, 0xef, 0x7c, 0x63, 0x57, 0x64,
-    0x69, 0x26, 0xd0, 0xb8, 0xf7, 0xfb, 0x61, 0xa0, 0xee, 0x6d, 0xa7, 0x00, 0x64, 0xb7, 0x2f, 0xcd,
-    0x37, 0x8b, 0x07, 0x8d, 0x66, 0x04, 0x79, 0x8d, 0x5c, 0x63, 0x10, 0xb8, 0x72, 0x3c, 0x55, 0x54,
-];
 
 /// Whether this copy was installed by the installer (and so can be updated by the next one), not unpacked from the
 /// zip: the installer leaves its uninstaller next to the executable.
@@ -110,21 +104,6 @@ fn download_and_run(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A release tag safe to put into a URL and a file name, such as `v0.1.5` or `v0.1.5-pr.1`.
-fn is_safe_tag(tag: &str) -> bool {
-    tag.starts_with('v')
-        && tag.len() <= 32
-        && tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-}
-
-/// What the release workflow signs for an installer: `<file name>\n<sha256 hex>\n`.
-fn signed_text(name: &str, digest: &[u8; 32]) -> String {
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{name}\n{hex}\n")
-}
-
 fn sha256(data: &[u8]) -> Option<[u8; 32]> {
     let mut digest = [0u8; 32];
     // SAFETY: the pseudo-handle needs no setup; `digest` is exactly the SHA-256 output size.
@@ -196,6 +175,7 @@ fn der_signature_to_raw(der: &[u8]) -> Option<[u8; 64]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::test_vectors::*;
 
     #[test]
     fn sha256_matches_the_standard_test_vector() {
@@ -209,24 +189,6 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
-
-    /// A throwaway key, not the release key: `openssl ecparam -name prime256v1 -genkey`, then
-    /// `openssl dgst -sha256 -sign` over `TEST_MESSAGE`.
-    const TEST_PUBLIC_KEY: [u8; 64] = [
-        0xed, 0x46, 0x69, 0x59, 0xcb, 0x5c, 0xde, 0x16, 0x37, 0x8e, 0x36, 0x58, 0x70, 0x8b, 0x93,
-        0x09, 0x8f, 0xaf, 0x85, 0x47, 0x8b, 0x50, 0x29, 0xfb, 0x0e, 0xdb, 0xc2, 0x74, 0x55, 0xa7,
-        0xd8, 0xaf, 0x33, 0x94, 0xa8, 0x54, 0x98, 0xeb, 0xdd, 0x08, 0xc3, 0x86, 0x5e, 0x5e, 0x52,
-        0x84, 0x37, 0x15, 0xdc, 0xf4, 0x7c, 0x75, 0x68, 0xea, 0x72, 0xd8, 0xa0, 0xc9, 0x98, 0x18,
-        0xfa, 0x71, 0xa0, 0x9a,
-    ];
-    const TEST_MESSAGE: &[u8] = b"Snowfall signature test";
-    const TEST_SIGNATURE: &[u8] = &[
-        0x30, 0x46, 0x02, 0x21, 0x00, 0x9d, 0x00, 0x26, 0x5e, 0xc0, 0x7c, 0x57, 0x1f, 0x17, 0xf2,
-        0x13, 0x95, 0xe5, 0x72, 0xa3, 0xd8, 0x44, 0x26, 0x65, 0xd1, 0x02, 0xc3, 0x27, 0x79, 0xba,
-        0x69, 0x53, 0xce, 0x7b, 0x47, 0x8d, 0x6c, 0x02, 0x21, 0x00, 0xc2, 0xc8, 0x44, 0x74, 0x4d,
-        0x11, 0x25, 0x55, 0xd7, 0x79, 0xe3, 0x02, 0xa2, 0x0d, 0x9a, 0x53, 0xa6, 0x4c, 0xc0, 0x9a,
-        0x31, 0x5d, 0xf1, 0x37, 0x44, 0x6b, 0x88, 0x59, 0x0f, 0xdb, 0xb0, 0x41,
-    ];
 
     #[test]
     fn accepts_only_a_good_signature() {
@@ -251,25 +213,20 @@ mod tests {
         assert!(!verify_signature(TEST_MESSAGE, &[], &TEST_PUBLIC_KEY));
     }
 
+    /// BCrypt and the p256 check used on Linux and macOS agree, on the release key too.
     #[test]
-    fn the_signed_text_names_the_file_and_its_hash() {
-        let digest = sha256(b"abc").unwrap();
-        assert_eq!(
-            signed_text("snowfall-v0.1.5-windows-x64-setup.exe", &digest),
-            "snowfall-v0.1.5-windows-x64-setup.exe\n\
-             ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"
-        );
-    }
-
-    /// The release workflow refuses to sign with a key whose public half is not the one built in here.
-    #[test]
-    fn the_release_workflow_expects_this_public_key() {
-        let workflow = include_str!("../../../.github/workflows/release.yml");
-        let hex: String = UPDATE_PUBLIC_KEY
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert!(workflow.contains(&format!("UPDATE_PUBLIC_KEY_HEX: {hex}")));
+    fn bcrypt_and_p256_agree() {
+        for (message, key) in [
+            (TEST_MESSAGE, &TEST_PUBLIC_KEY),
+            (b"something else".as_slice(), &TEST_PUBLIC_KEY),
+            (TEST_MESSAGE, &UPDATE_PUBLIC_KEY),
+        ] {
+            assert_eq!(
+                verify_signature(message, TEST_SIGNATURE, key),
+                crate::update::verify_p256(message, TEST_SIGNATURE, key)
+            );
+        }
+        assert_eq!(sha256(b"abc"), Some(crate::update::sha256(b"abc")));
     }
 
     #[test]
@@ -282,14 +239,5 @@ mod tests {
         assert!(raw[..31].iter().chain(&raw[32..63]).all(|&b| b == 0));
         assert!(der_signature_to_raw(&[0x30, 0x03, 0x02, 0x01]).is_none());
         assert!(der_signature_to_raw(&[0x30, 0x00]).is_none());
-    }
-
-    #[test]
-    fn only_plain_release_tags_go_into_urls() {
-        assert!(is_safe_tag("v0.1.5"));
-        assert!(is_safe_tag("v0.1.5-pr.1"));
-        assert!(!is_safe_tag("0.1.5"));
-        assert!(!is_safe_tag("v0.1.5/../x"));
-        assert!(!is_safe_tag("v0.1.5+build"));
     }
 }
