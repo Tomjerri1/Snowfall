@@ -1,9 +1,10 @@
 //! Updating an installed Snowfall in place: download the new release's installer from GitHub, check its signature,
 //! run it silently and quit, so it can replace this executable and start the new one.
 //!
-//! The release workflow signs each installer (ECDSA P-256 over SHA-256, DER, in `<installer>.sig`) with a key
-//! kept only in the repository's secrets and with the maintainer. Only the public half is here, so a release
-//! replaced on GitHub without that key is refused.
+//! The release workflow signs each installer with a key kept only in the repository's secrets and with the
+//! maintainer: an ECDSA P-256 signature (over SHA-256, DER, in `<installer>.sig`) of `signed_text`, the installer's
+//! file name and SHA-256. Only the public half is here, so a release replaced on GitHub without that key is
+//! refused, and so is an older signed installer offered under a newer name.
 
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -68,7 +69,12 @@ fn download_and_run(tag: &str) -> Result<(), String> {
     let path = format!("{RELEASES_PATH}/{tag}/{name}");
     let signature = super::http::http_download(DOWNLOAD_HOST, &format!("{path}.sig"))?;
     let installer = super::http::http_download(DOWNLOAD_HOST, &path)?;
-    if !verify_signature(&installer, &signature, &UPDATE_PUBLIC_KEY) {
+    let digest = sha256(&installer).ok_or("hashing failed")?;
+    if !verify_signature(
+        signed_text(&name, &digest).as_bytes(),
+        &signature,
+        &UPDATE_PUBLIC_KEY,
+    ) {
         return Err("bad signature".into());
     }
 
@@ -106,6 +112,12 @@ fn is_safe_tag(tag: &str) -> bool {
         && tag
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+/// What the release workflow signs for an installer: `<file name>\n<sha256 hex>\n`.
+fn signed_text(name: &str, digest: &[u8; 32]) -> String {
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{name}\n{hex}\n")
 }
 
 fn sha256(data: &[u8]) -> Option<[u8; 32]> {
@@ -232,6 +244,27 @@ mod tests {
         tampered[10] ^= 1;
         assert!(!verify_signature(TEST_MESSAGE, &tampered, &TEST_PUBLIC_KEY));
         assert!(!verify_signature(TEST_MESSAGE, &[], &TEST_PUBLIC_KEY));
+    }
+
+    #[test]
+    fn the_signed_text_names_the_file_and_its_hash() {
+        let digest = sha256(b"abc").unwrap();
+        assert_eq!(
+            signed_text("snowfall-v0.1.5-windows-x64-setup.exe", &digest),
+            "snowfall-v0.1.5-windows-x64-setup.exe\n\
+             ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"
+        );
+    }
+
+    /// The release workflow refuses to sign with a key whose public half is not the one built in here.
+    #[test]
+    fn the_release_workflow_expects_this_public_key() {
+        let workflow = include_str!("../../../.github/workflows/release.yml");
+        let hex: String = UPDATE_PUBLIC_KEY
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert!(workflow.contains(&format!("UPDATE_PUBLIC_KEY_HEX: {hex}")));
     }
 
     #[test]

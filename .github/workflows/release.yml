@@ -60,23 +60,6 @@ jobs:
           $setup = "snowfall-$env:TAG-windows-x64-setup.exe"
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
           "$hash  $setup" | Out-File -Encoding ascii "$setup.sha256"
-      # The app's updater runs an installer only with a valid signature from this key (its public half is in
-      # src/sys/windows/self_update.rs).
-      - name: Sign installer
-        shell: bash
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$UPDATE_SIGNING_KEY" ]; then echo "::error::UPDATE_SIGNING_KEY secret is not set"; exit 1; fi
-          setup="snowfall-$TAG-windows-x64-setup.exe"
-          umask 077
-          key="$RUNNER_TEMP/update_signing_key.pem"
-          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
-          openssl dgst -sha256 -sign "$key" -out "$setup.sig" "$setup"
-          openssl ec -in "$key" -pubout -out "$RUNNER_TEMP/update_signing_pub.pem" 2>/dev/null
-          rm -f "$key"
-          openssl dgst -sha256 -verify "$RUNNER_TEMP/update_signing_pub.pem" -signature "$setup.sig" "$setup"
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -86,7 +69,6 @@ jobs:
             snowfall-${{ github.ref_name }}-windows-x64.zip.sha256
             snowfall-${{ github.ref_name }}-windows-x64-setup.exe
             snowfall-${{ github.ref_name }}-windows-x64-setup.exe.sha256
-            snowfall-${{ github.ref_name }}-windows-x64-setup.exe.sig
 
   linux:
     needs: check
@@ -166,6 +148,28 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # The app's updater runs an installer only with a valid signature from this key. Signing happens here, in a
+      # job that runs no third-party actions, so nothing else ever sees the key. What is signed is the installer's
+      # file name (which holds the version) and its SHA-256, so an older signed installer cannot pass for a newer
+      # one. The app holds the public half; a unit test checks it matches UPDATE_PUBLIC_KEY_HEX.
+      - name: Sign installer
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_PUBLIC_KEY_HEX: c35a299db9c67f08ca66a3cf0a9713b9e91504347cb95740539fa6ef7c6357646926d0b8f7fb61a0ee6da70064b72fcd378b078d6604798d5c6310b8723c5554
+        run: |
+          set -euo pipefail
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then echo "::error::UPDATE_SIGNING_KEY secret is not set"; exit 1; fi
+          setup="snowfall-$TAG-windows-x64-setup.exe"
+          umask 077
+          key="$RUNNER_TEMP/update_signing_key.pem"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          pub_hex=$(openssl ec -in "$key" -pubout -outform DER 2>/dev/null | tail -c 64 | od -An -tx1 -v | tr -d ' \n')
+          if [ "$pub_hex" != "$UPDATE_PUBLIC_KEY_HEX" ]; then rm -f "$key"; echo "::error::signing key does not match the app's public key"; exit 1; fi
+          printf '%s\n%s\n' "$setup" "$(sha256sum "dist/$setup" | cut -d' ' -f1)" > "$RUNNER_TEMP/signed.txt"
+          openssl dgst -sha256 -sign "$key" -out "dist/$setup.sig" "$RUNNER_TEMP/signed.txt"
+          openssl ec -in "$key" -pubout -out "$RUNNER_TEMP/update_signing_pub.pem" 2>/dev/null
+          rm -f "$key"
+          openssl dgst -sha256 -verify "$RUNNER_TEMP/update_signing_pub.pem" -signature "dist/$setup.sig" "$RUNNER_TEMP/signed.txt"
       - name: Publish release
         run: |
           body=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body)
