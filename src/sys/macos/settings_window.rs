@@ -281,20 +281,19 @@ impl SettingsWindow {
         CATransaction::commit();
     }
 
-    /// The open window's content area in Quartz coordinates (left, top, right, bottom), for keeping snow off it.
+    /// The open window, title bar included, in Quartz coordinates (left, top, right, bottom), for keeping snow off it.
     pub fn screen_rect(&self, layout: &Layout) -> Option<(i32, i32, i32, i32)> {
         if !self.visible() {
             return None;
         }
         let frame = self.window.frame();
-        let content = self.window.contentRectForFrameRect(frame);
-        let left = content.origin.x;
-        let top = layout.quartz_y(content.origin.y + content.size.height);
+        let left = frame.origin.x;
+        let top = layout.quartz_y(frame.origin.y + frame.size.height);
         Some((
             left.round() as i32,
             top.round() as i32,
-            (left + content.size.width).round() as i32,
-            (top + content.size.height).round() as i32,
+            (left + frame.size.width).round() as i32,
+            (top + frame.size.height).round() as i32,
         ))
     }
 }

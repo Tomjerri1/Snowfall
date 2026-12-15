@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::properties::WmSizeHints;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask,
-    Gcontext, PropMode, StackMode, Window, WindowClass,
+    AtomEnum, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux,
+    EventMask, Gcontext, PropMode, StackMode, Window, WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as _;
@@ -74,6 +74,17 @@ fn desktop_scale(c: &Conn) -> f32 {
 /// Where the window's client area starts on the root window, and its frame extents (left, right, top, bottom).
 type Place = ((i32, i32), (i32, i32, i32, i32));
 
+/// The largest scale at which the window fits `work`'s work area with room for a frame (24 px across, 60 px down).
+/// Never below a quarter of the layout's size: on a tinier screen part of it is cut off rather than unreadable.
+fn fit_scale(work: Option<&Monitor>) -> f32 {
+    let Some(m) = work else {
+        return f32::MAX;
+    };
+    let across = (m.right - m.left - 24) as f32 / CLIENT_WIDTH as f32;
+    let down = (m.work_bottom - m.work_top - 60) as f32 / CLIENT_HEIGHT as f32;
+    across.min(down).max(0.25)
+}
+
 pub struct SettingsWindow {
     c: Arc<Conn>,
     window: Window,
@@ -82,8 +93,8 @@ pub struct SettingsWindow {
     view: SettingsView,
     actions: Actions,
     scale: f32,
-    /// The largest scale at which the window still fits the primary monitor's work area.
-    max_scale: f32,
+    /// The primary monitor when the window was last opened: it limits the window's size and places it.
+    work: Option<Monitor>,
     width: u16,
     height: u16,
     visible: bool,
@@ -96,21 +107,28 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
-    /// Creates the window, hidden, sized for the desktop's scale but never taller than the primary monitor's work
-    /// area (with room for a title bar), so every control stays on screen.
+    /// Creates the window, hidden, sized for the desktop's scale but never larger than the primary monitor's work
+    /// area (with room for the window manager's frame), so every control stays on screen.
     pub fn new(c: Arc<Conn>, monitors: &[Monitor]) -> Result<Self, String> {
         let a = &c.atoms;
         let screen = c.screen();
-        let (depth, visual) = (screen.root_depth, screen.root_visual);
-        let max_scale = monitors
-            .first()
-            .map(|m| (m.work_bottom - m.work_top - 60) as f32 / CLIENT_HEIGHT as f32)
-            .filter(|room| *room > 0.5)
-            .unwrap_or(f32::MAX);
-        let scale = desktop_scale(&c).min(max_scale);
+        let work = monitors.first().copied();
+        let scale = desktop_scale(&c).min(fit_scale(work.as_ref()));
+        let err = |e: x11rb::errors::ConnectionError| e.to_string();
+        // The pixels are uploaded 4 bytes each, which a 24 or 32 bit root takes as is. Other roots (16 bit, as some
+        // VNC servers have) get a window with the 32 bit ARGB visual the overlay uses, and its own colormap.
+        let (depth, visual, colormap) = if matches!(screen.root_depth, 24 | 32) {
+            (screen.root_depth, screen.root_visual, None)
+        } else {
+            let visual = super::overlay::argb_visual(&c).ok_or("no 32-bit visual")?;
+            let colormap = c.conn.generate_id().map_err(|e| e.to_string())?;
+            c.conn
+                .create_colormap(ColormapAlloc::NONE, colormap, c.root, visual)
+                .map_err(err)?;
+            (32, visual, Some(colormap))
+        };
         let width = (CLIENT_WIDTH as f32 * scale).round() as u16;
         let height = (CLIENT_HEIGHT as f32 * scale).round() as u16;
-        let err = |e: x11rb::errors::ConnectionError| e.to_string();
 
         let window = c.conn.generate_id().map_err(|e| e.to_string())?;
         c.conn
@@ -127,6 +145,8 @@ impl SettingsWindow {
                 visual,
                 &CreateWindowAux::new()
                     .background_pixel(0x0024_2120)
+                    .border_pixel(0)
+                    .colormap(colormap)
                     .event_mask(
                         EventMask::EXPOSURE
                             | EventMask::BUTTON_PRESS
@@ -216,7 +236,7 @@ impl SettingsWindow {
             view: SettingsView::new(Fonts::load()),
             actions: linux_actions(),
             scale,
-            max_scale,
+            work,
             width,
             height,
             visible: false,
@@ -231,18 +251,25 @@ impl SettingsWindow {
         self.window
     }
 
-    /// Opens the window in the bottom-right corner of the primary monitor's work area, or closes it.
+    /// Opens the window in the bottom-right corner of the primary monitor's work area, sized for it, or closes it.
     pub fn toggle(&mut self, monitors: &[Monitor]) {
         if self.visible {
             self.hide();
             return;
         }
+        // The monitors may have changed since it was last open.
+        self.work = monitors.first().copied();
+        self.rescale();
         self.visible = true;
         self.dirty = true;
         self.place = None;
         let _ = self.c.conn.map_window(self.window);
-        if let Some(m) = monitors.first() {
-            // Leaves room for the window manager's frame.
+        self.place_on_screen();
+    }
+
+    /// Puts the window in the bottom-right corner of the work area, leaving room for the window manager's frame.
+    fn place_on_screen(&self) {
+        if let Some(m) = &self.work {
             let x = m.right - i32::from(self.width) - 24;
             let y = m.work_bottom - i32::from(self.height) - 48;
             let _ = self.c.conn.configure_window(
@@ -274,7 +301,7 @@ impl SettingsWindow {
     /// Follows a change of the desktop's scale (`Xft.dpi`), which the desktop announces by rewriting the root
     /// window's X resources: resizes the window and redraws it.
     fn rescale(&mut self) {
-        let scale = desktop_scale(&self.c).min(self.max_scale);
+        let scale = desktop_scale(&self.c).min(fit_scale(self.work.as_ref()));
         if (scale - self.scale).abs() < 0.01 {
             return;
         }
@@ -298,6 +325,10 @@ impl SettingsWindow {
         self.view.release();
         self.place = None;
         self.dirty = true;
+        // Grown, it would reach past the bottom of the screen where it was.
+        if self.visible {
+            self.place_on_screen();
+        }
     }
 
     /// Handles `event` if it is for this window. Returns whether it was.
