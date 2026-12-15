@@ -770,7 +770,12 @@ impl Snow {
         }
     }
 
+    /// Starts a "Clear" sweep. While one is still running, another request is ignored: it would restart the wave
+    /// from the edge and cut the running one off.
     pub fn start_clear(&mut self) {
+        if self.is_clearing() {
+            return;
+        }
         let dir: f32 = if rand::thread_rng().gen_bool(0.5) {
             1.0
         } else {
@@ -3114,6 +3119,24 @@ mod tests {
             s.update(0.05, &[]);
         }
         assert!(!s.clearing);
+    }
+
+    #[test]
+    fn a_second_clear_does_not_restart_the_running_one() {
+        let mut s = Snow::new(800.0, 600.0, 100);
+        s.start_clear();
+        for _ in 0..10 {
+            s.update(0.05, &[]);
+        }
+        let (front, dir) = (s.clear_front, s.clear_dir);
+        s.start_clear();
+        assert_eq!((s.clear_front, s.clear_dir), (front, dir));
+        // Once the sweep is over, a new one can start.
+        while s.is_clearing() {
+            s.update(0.05, &[]);
+        }
+        s.start_clear();
+        assert!(s.is_clearing());
     }
 
     #[test]

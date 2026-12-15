@@ -175,6 +175,17 @@ impl ksni::Tray for SnowTray {
             .into(),
             check("Height limit", |s| &s.height_limit, state),
             check("Mouse pushes snow", |s| &s.mouse_flakes, state),
+            CheckmarkItem {
+                label: "Autostart".into(),
+                checked: crate::sys::unix_autostart::is_enabled(),
+                activate: Box::new(|_: &mut SnowTray| {
+                    crate::sys::unix_autostart::set_enabled(
+                        !crate::sys::unix_autostart::is_enabled(),
+                    );
+                }),
+                ..Default::default()
+            }
+            .into(),
             MenuItem::Separator,
             update_item,
             button("Quit".into(), |tray: &mut SnowTray| {
