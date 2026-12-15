@@ -117,11 +117,15 @@ pub fn mac_corner_radius(darwin_major: u32) -> f32 {
 }
 
 /// Radius (px) of a window's top corners on a Linux desktop, by `XDG_CURRENT_DESKTOP` and the desktop's scale:
-/// GNOME (libadwaita) rounds them by 12 px, KDE Plasma's Breeze by 5 px; other desktops are taken as square.
+/// GNOME (libadwaita) rounds them by 12 px, KDE Plasma's Breeze by 5 px, Cinnamon's Mint-Y by 8 px (its window
+/// decoration's `border-radius`); other desktops are taken as square.
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub fn linux_corner_radius(desktop: &str, scale: f32) -> f32 {
     let desktop = desktop.to_ascii_uppercase();
-    let radius = if desktop.contains("GNOME") {
+    // Cinnamon first: it reports itself as "X-Cinnamon", and on some systems also lists GNOME.
+    let radius = if desktop.contains("CINNAMON") {
+        8.0
+    } else if desktop.contains("GNOME") {
         12.0
     } else if desktop.contains("KDE") {
         5.0
@@ -144,5 +148,7 @@ mod tests {
         assert_eq!(linux_corner_radius("ubuntu:GNOME", 1.0), 12.0);
         assert_eq!(linux_corner_radius("KDE", 2.0), 10.0);
         assert_eq!(linux_corner_radius("XFCE", 1.0), 0.0);
+        assert_eq!(linux_corner_radius("X-Cinnamon", 1.0), 8.0);
+        assert_eq!(linux_corner_radius("X-Cinnamon:GNOME", 2.0), 16.0);
     }
 }
