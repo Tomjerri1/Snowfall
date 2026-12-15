@@ -3,24 +3,28 @@
 use crate::app::{AppState, FPS_AUTO, FPS_CHOICES};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
-    InvalidateRect, LineTo, MoveToEx, Pie, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DRAW_TEXT_FORMAT,
-    DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, HGDIOBJ, OUT_DEFAULT_PRECIS,
-    PS_SOLID, TRANSPARENT,
+    InvalidateRect, LineTo, MonitorFromPoint, MoveToEx, Pie, RoundRect, SelectObject, SetBkMode,
+    SetGraphicsMode, SetTextColor, SetWorldTransform, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DEFAULT_QUALITY, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE,
+    DT_VCENTER, FW_BOLD, FW_NORMAL, GM_ADVANCED, HGDIOBJ, MONITOR_DEFAULTTOPRIMARY,
+    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT, XFORM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, RegisterClassW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SPI_GETWORKAREA, SWP_NOACTIVATE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOW, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN,
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect,
+    IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, RegisterClassW, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWLP_USERDATA,
+    HWND_TOPMOST, IDC_ARROW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOW, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
 };
@@ -69,9 +73,63 @@ struct SettingsData {
     dragging: Option<SliderKind>,
 }
 
+const WINDOW_STYLE: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE =
+    windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0);
+const WINDOW_EX_STYLE: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE =
+    windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0);
+
+const IDENTITY: XFORM = XFORM {
+    eM11: 1.0,
+    eM12: 0.0,
+    eM21: 0.0,
+    eM22: 1.0,
+    eDx: 0.0,
+    eDy: 0.0,
+};
+
+/// The layout is drawn in pixels at 100% scaling (96 DPI) and scaled to the window's DPI.
+fn scale_for(dpi: u32) -> f32 {
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f32 / 96.0
+    }
+}
+
+/// The window's outer size for a client area of `CLIENT_WIDTH` x `CLIENT_HEIGHT` at 100%, scaled to `dpi`.
+fn window_size(dpi: u32) -> (i32, i32) {
+    let scale = scale_for(dpi);
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: (CLIENT_WIDTH as f32 * scale).round() as i32,
+        bottom: (CLIENT_HEIGHT as f32 * scale).round() as i32,
+    };
+    // SAFETY: `rect` is a valid RECT; the styles are the window's own.
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, false, WINDOW_EX_STYLE, dpi);
+    }
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
+/// DPI of the primary monitor, where the window opens (above the taskbar's corner).
+fn primary_dpi() -> u32 {
+    let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+    // SAFETY: the primary monitor always exists; the out pointers are valid u32s.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_err() {
+            return 96;
+        }
+    }
+    dpi_x
+}
+
+/// Sizes the window for the primary monitor's scaling and puts it in the bottom-right corner of its work area.
 fn place_window(hwnd: HWND) {
     let mut work = RECT::default();
     let mut rect = RECT::default();
+    let (w, h) = window_size(primary_dpi());
     unsafe {
         let _ = SystemParametersInfoW(
             SPI_GETWORKAREA,
@@ -79,6 +137,16 @@ fn place_window(hwnd: HWND) {
             Some(&mut work as *mut RECT as *mut std::ffi::c_void),
             Default::default(),
         );
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            work.right - w - 12,
+            work.bottom - h - 12,
+            w,
+            h,
+            SWP_NOACTIVATE,
+        );
+        // Moving to another monitor may have rescaled the window (WM_DPICHANGED): align it to the corner again.
         let _ = GetWindowRect(hwnd, &mut rect);
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
@@ -86,6 +154,18 @@ fn place_window(hwnd: HWND) {
         let y = work.bottom - h - 12;
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     }
+}
+
+/// Mouse position in `lparam` (client pixels) in the 100% layout's coordinates.
+fn layout_point(hwnd: HWND, lparam: LPARAM) -> (i32, i32) {
+    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+    // SAFETY: `hwnd` is the settings window.
+    let scale = scale_for(unsafe { GetDpiForWindow(hwnd) });
+    (
+        (x as f32 / scale).round() as i32,
+        (y as f32 / scale).round() as i32,
+    )
 }
 
 /// Puts the settings window back above the overlay after the overlay was raised, if it is open.
@@ -164,23 +244,13 @@ pub fn create_hidden(state: &Arc<AppState>) {
 
         let _ = RegisterClassW(&wnd_class);
 
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: CLIENT_WIDTH,
-            bottom: CLIENT_HEIGHT,
-        };
-        let ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-        let _ = AdjustWindowRectEx(&mut rect, style, false, ex_style);
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
+        let (width, height) = window_size(primary_dpi());
 
         let hwnd = CreateWindowExW(
-            ex_style,
+            WINDOW_EX_STYLE,
             class_name,
             windows::core::w!("Snowfall Settings"),
-            style,
+            WINDOW_STYLE,
             -32000,
             -32000,
             width,
@@ -250,11 +320,25 @@ unsafe extern "system" fn settings_wnd_proc(
             FillRect(mem_dc, &client_rect, bg_brush);
             let _ = DeleteObject(HGDIOBJ(bg_brush.0));
 
+            // Draw the 100% layout scaled to the window's DPI: shapes, pens and fonts all follow the transform.
+            let scale = scale_for(GetDpiForWindow(hwnd));
+            SetGraphicsMode(mem_dc, GM_ADVANCED);
+            let _ = SetWorldTransform(
+                mem_dc,
+                &XFORM {
+                    eM11: scale,
+                    eM22: scale,
+                    ..IDENTITY
+                },
+            );
+
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if ptr != 0 {
                 let data = &*(ptr as *const SettingsData);
                 draw_content(mem_dc, &data.state);
             }
+            // BitBlt reads the source in its logical units: copy the pixels one to one, untransformed.
+            let _ = SetWorldTransform(mem_dc, &IDENTITY);
 
             let _ = BitBlt(
                 hdc,
@@ -276,8 +360,7 @@ unsafe extern "system" fn settings_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            let x = (lparam.0 & 0xFFFF) as i16 as i32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (x, y) = layout_point(hwnd, lparam);
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
@@ -297,7 +380,7 @@ unsafe extern "system" fn settings_wnd_proc(
             if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
                 if let Some(slider) = data.dragging {
-                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let (x, _) = layout_point(hwnd, lparam);
                     update_slider_from_mouse(data, slider, x);
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -313,6 +396,23 @@ unsafe extern "system" fn settings_wnd_proc(
                     let _ = ReleaseCapture();
                 }
             }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            // Moved to a monitor with another scaling: keep the client area the same at the new DPI, where Windows
+            // suggests.
+            let (w, h) = window_size((wparam.0 & 0xFFFF) as u32);
+            let suggested = &*(lparam.0 as *const RECT);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                suggested.left,
+                suggested.top,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
         WM_CLOSE => {
