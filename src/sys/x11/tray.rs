@@ -21,8 +21,8 @@ fn check(label: &str, field: fn(&AppState) -> &AtomicBool, state: &AppState) -> 
         label: label.into(),
         checked: field(state).load(Ordering::Relaxed),
         activate: Box::new(move |tray: &mut SnowTray| {
-            let flag = field(&tray.state);
-            flag.store(!flag.load(Ordering::Relaxed), Ordering::Relaxed);
+            // In one step: the settings window may flip it at the same moment.
+            field(&tray.state).fetch_xor(true, Ordering::Relaxed);
         }),
         ..Default::default()
     }
