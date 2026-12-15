@@ -15,6 +15,10 @@ pub fn http_get(host: &str, path: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
+/// The most a download may hold: release installers are a few MB, so anything far larger is refused before it
+/// fills memory.
+const MAX_BODY: usize = 64 << 20;
+
 /// Downloads a file (a release asset) whole.
 pub fn http_download(host: &str, path: &str) -> Result<Vec<u8>, String> {
     unsafe { get(host, path, "application/octet-stream", 30000) }
@@ -108,6 +112,9 @@ unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<V
                 break;
             }
             body_bytes.extend_from_slice(&buffer[..bytes_read as usize]);
+            if body_bytes.len() > MAX_BODY {
+                return Err("response too large".to_string());
+            }
         }
 
         Ok(body_bytes)
