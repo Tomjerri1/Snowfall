@@ -24,10 +24,9 @@ pub fn http_download(host: &str, path: &str) -> Result<Vec<u8>, String> {
     unsafe { get(host, path, "application/octet-stream", 30000) }
 }
 
-/// `receive_ms` bounds each wait for data, not the whole transfer.
-unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<Vec<u8>, String> {
-    let host_w = encode_wide(host);
-    let path_w = encode_wide(path);
+/// A WinHTTP session with Snowfall's timeouts. They are set before any connection or request handle exists: a handle
+/// takes its parent's timeouts when it is created, and later changes to the session do not reach it.
+unsafe fn open_session(receive_ms: i32) -> *mut std::ffi::c_void {
     let h_session = WinHttpOpen(
         windows::core::w!("Snowfall-update-check"),
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -35,6 +34,17 @@ unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<V
         PCWSTR::null(),
         0,
     );
+    if !h_session.is_null() {
+        let _ = WinHttpSetTimeouts(h_session, 5000, 5000, 5000, receive_ms);
+    }
+    h_session
+}
+
+/// `receive_ms` bounds each wait for data, not the whole transfer.
+unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<Vec<u8>, String> {
+    let host_w = encode_wide(host);
+    let path_w = encode_wide(path);
+    let h_session = open_session(receive_ms);
     if h_session.is_null() {
         return Err("WinHttpOpen failed".to_string());
     }
@@ -70,8 +80,6 @@ unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<V
             WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
         )
         .map_err(|e| format!("WinHttpAddRequestHeaders failed: {}", e))?;
-
-        let _ = WinHttpSetTimeouts(h_session, 5000, 5000, 5000, receive_ms);
 
         WinHttpSendRequest(h_request, None, None, 0, 0, 0)
             .map_err(|e| format!("WinHttpSendRequest failed: {}", e))?;
@@ -135,4 +143,51 @@ unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<V
 
 fn encode_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Networking::WinHttp::{
+        WinHttpQueryOption, WINHTTP_OPTION_CONNECT_TIMEOUT, WINHTTP_OPTION_RECEIVE_TIMEOUT,
+    };
+
+    unsafe fn option(handle: *mut std::ffi::c_void, option: u32) -> u32 {
+        let mut value = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        WinHttpQueryOption(
+            handle,
+            option,
+            Some(&mut value as *mut u32 as *mut std::ffi::c_void),
+            &mut size,
+        )
+        .unwrap();
+        value
+    }
+
+    /// Opening a request sends nothing, so this needs no network.
+    #[test]
+    fn requests_get_the_session_timeouts() {
+        unsafe {
+            let session = open_session(1234);
+            assert!(!session.is_null());
+            let host = encode_wide("example.com");
+            let connect = WinHttpConnect(session, PCWSTR(host.as_ptr()), 443, 0);
+            let request = WinHttpOpenRequest(
+                connect,
+                windows::core::w!("GET"),
+                windows::core::w!("/"),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            );
+            assert!(!request.is_null());
+            assert_eq!(option(request, WINHTTP_OPTION_RECEIVE_TIMEOUT), 1234);
+            assert_eq!(option(request, WINHTTP_OPTION_CONNECT_TIMEOUT), 5000);
+            let _ = WinHttpCloseHandle(request);
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+        }
+    }
 }
