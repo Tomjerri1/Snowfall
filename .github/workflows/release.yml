@@ -168,7 +168,10 @@ jobs:
           if [ "$pub_hex" != "$UPDATE_PUBLIC_KEY_HEX" ]; then echo "::error::signing key does not match the app's public key"; exit 1; fi
           openssl ec -in "$key" -pubout -out "$RUNNER_TEMP/update_signing_pub.pem" 2>/dev/null
           for file in "snowfall-$TAG-windows-x64-setup.exe" "snowfall-$TAG-linux-x64.tar.gz" "snowfall-$TAG-macos-universal.tar.gz"; do
-            printf '%s\n%s\n' "$file" "$(sha256sum "dist/$file" | cut -d' ' -f1)" > "$RUNNER_TEMP/signed.txt"
+            # A separate assignment, so a failed hash stops the step (inside printf's arguments it would not).
+            digest=$(sha256sum "dist/$file" | cut -d' ' -f1)
+            if [ ${#digest} -ne 64 ]; then echo "::error::could not hash $file"; exit 1; fi
+            printf '%s\n%s\n' "$file" "$digest" > "$RUNNER_TEMP/signed.txt"
             openssl dgst -sha256 -sign "$key" -out "dist/$file.sig" "$RUNNER_TEMP/signed.txt"
             openssl dgst -sha256 -verify "$RUNNER_TEMP/update_signing_pub.pem" -signature "dist/$file.sig" "$RUNNER_TEMP/signed.txt"
           done
