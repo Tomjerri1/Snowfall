@@ -64,6 +64,14 @@ jobs:
       - run: cargo build --locked
       - run: cargo test --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings
+      # The release packages (from a single-architecture build), so the packaging script is checked on every change.
+      - name: Package app and dmg
+        run: |
+          cargo build --release --locked
+          packaging/macos/build-app.sh target/release/snowfall v0.0.0-ci ci-out
+          hdiutil verify ci-out/snowfall-v0.0.0-ci-macos.dmg
+          tar -tzf ci-out/snowfall-v0.0.0-ci-macos-app.tar.gz | head
+          ls -l ci-out
 
   lint:
     runs-on: windows-latest
