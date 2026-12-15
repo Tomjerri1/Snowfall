@@ -1,18 +1,34 @@
-//! Updating an installed Snowfall in place: download the new release's installer from GitHub, check it against
-//! the release's SHA-256 file, run it silently and quit, so it can replace this executable and start the new one.
+//! Updating an installed Snowfall in place: download the new release's installer from GitHub, check its signature,
+//! run it silently and quit, so it can replace this executable and start the new one.
+//!
+//! The release workflow signs each installer (ECDSA P-256 over SHA-256, DER, in `<installer>.sig`) with a key
+//! kept only in the repository's secrets and with the maintainer. Only the public half is here, so a release
+//! replaced on GitHub without that key is refused.
 
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
+use windows::Win32::Security::Cryptography::{
+    BCryptDestroyKey, BCryptHash, BCryptImportKeyPair, BCryptVerifySignature,
+    BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC,
+    BCRYPT_FLAGS, BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE,
+};
 
 use crate::app::AppState;
 use crate::update::{STATE_DOWNLOADING, STATE_UPDATE_FAILED};
 
 const DOWNLOAD_HOST: &str = "github.com";
 const RELEASES_PATH: &str = "/Tomjerri1/Snowfall/releases/download";
+
+/// The public key (P-256 point, X then Y) that release installers are signed with.
+const UPDATE_PUBLIC_KEY: [u8; 64] = [
+    0xc3, 0x5a, 0x29, 0x9d, 0xb9, 0xc6, 0x7f, 0x08, 0xca, 0x66, 0xa3, 0xcf, 0x0a, 0x97, 0x13, 0xb9,
+    0xe9, 0x15, 0x04, 0x34, 0x7c, 0xb9, 0x57, 0x40, 0x53, 0x9f, 0xa6, 0xef, 0x7c, 0x63, 0x57, 0x64,
+    0x69, 0x26, 0xd0, 0xb8, 0xf7, 0xfb, 0x61, 0xa0, 0xee, 0x6d, 0xa7, 0x00, 0x64, 0xb7, 0x2f, 0xcd,
+    0x37, 0x8b, 0x07, 0x8d, 0x66, 0x04, 0x79, 0x8d, 0x5c, 0x63, 0x10, 0xb8, 0x72, 0x3c, 0x55, 0x54,
+];
 
 /// Whether this copy was installed by the installer (and so can be updated by the next one), not unpacked from the
 /// zip: the installer leaves its uninstaller next to the executable.
@@ -50,11 +66,10 @@ fn download_and_run(tag: &str) -> Result<(), String> {
     }
     let name = format!("snowfall-{tag}-windows-x64-setup.exe");
     let path = format!("{RELEASES_PATH}/{tag}/{name}");
-    let sums = super::http::http_download(DOWNLOAD_HOST, &format!("{path}.sha256"))?;
-    let expected = parse_sha256_file(&String::from_utf8_lossy(&sums)).ok_or("bad checksum file")?;
+    let signature = super::http::http_download(DOWNLOAD_HOST, &format!("{path}.sig"))?;
     let installer = super::http::http_download(DOWNLOAD_HOST, &path)?;
-    if sha256_hex(&installer)? != expected {
-        return Err("checksum mismatch".into());
+    if !verify_signature(&installer, &signature, &UPDATE_PUBLIC_KEY) {
+        return Err("bad signature".into());
     }
 
     let dir = std::env::temp_dir().join("snowfall-update");
@@ -93,20 +108,72 @@ fn is_safe_tag(tag: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
-/// The hash from a `sha256sum`-style line (`<64 hex digits>  <file name>`), in lowercase.
-fn parse_sha256_file(text: &str) -> Option<String> {
-    let hash = text.split_whitespace().next()?.to_ascii_lowercase();
-    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
-}
-
-fn sha256_hex(data: &[u8]) -> Result<String, String> {
+fn sha256(data: &[u8]) -> Option<[u8; 32]> {
     let mut digest = [0u8; 32];
     // SAFETY: the pseudo-handle needs no setup; `digest` is exactly the SHA-256 output size.
     let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut digest) };
-    if status.0 < 0 {
-        return Err("hashing failed".into());
+    (status.0 >= 0).then_some(digest)
+}
+
+/// Whether `signature` (DER, as `openssl dgst -sha256 -sign` writes it) is `public_key`'s ECDSA P-256 signature
+/// of `data`'s SHA-256.
+fn verify_signature(data: &[u8], signature: &[u8], public_key: &[u8; 64]) -> bool {
+    let (Some(digest), Some(raw)) = (sha256(data), der_signature_to_raw(signature)) else {
+        return false;
+    };
+    // BCRYPT_ECCKEY_BLOB { magic, key size } followed by X and Y.
+    let mut blob = Vec::with_capacity(8 + 64);
+    blob.extend(BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes());
+    blob.extend(32u32.to_le_bytes());
+    blob.extend(public_key);
+    let mut key = BCRYPT_KEY_HANDLE::default();
+    // SAFETY: `blob` is a complete P-256 public key blob; the key handle is destroyed below.
+    unsafe {
+        if BCryptImportKeyPair(
+            BCRYPT_ECDSA_P256_ALG_HANDLE,
+            BCRYPT_KEY_HANDLE::default(),
+            BCRYPT_ECCPUBLIC_BLOB,
+            &mut key,
+            &blob,
+            0,
+        )
+        .0 < 0
+        {
+            return false;
+        }
+        let status = BCryptVerifySignature(key, None, &digest, &raw, BCRYPT_FLAGS(0));
+        let _ = BCryptDestroyKey(key);
+        status.0 == 0
     }
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// An ECDSA P-256 signature `SEQUENCE { INTEGER r, INTEGER s }` as the 64 bytes `r || s`.
+fn der_signature_to_raw(der: &[u8]) -> Option<[u8; 64]> {
+    let body = match der {
+        [0x30, len, rest @ ..] if usize::from(*len) == rest.len() => rest,
+        _ => return None,
+    };
+    let mut out = [0u8; 64];
+    let mut rest = body;
+    for half in out.chunks_mut(32) {
+        let (value, tail) = match rest {
+            [0x02, len, tail @ ..] if usize::from(*len) <= tail.len() => {
+                tail.split_at(usize::from(*len))
+            }
+            _ => return None,
+        };
+        // Drop the sign byte DER adds before a high bit, then right-align in 32 bytes.
+        let value = match value {
+            [0, v @ ..] => v,
+            v => v,
+        };
+        if value.is_empty() || value.len() > 32 {
+            return None;
+        }
+        half[32 - value.len()..].copy_from_slice(value);
+        rest = tail;
+    }
+    rest.is_empty().then_some(out)
 }
 
 #[cfg(test)]
@@ -115,19 +182,68 @@ mod tests {
 
     #[test]
     fn sha256_matches_the_standard_test_vector() {
+        let hex: String = sha256(b"abc")
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(
-            sha256_hex(b"abc").unwrap(),
+            hex,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 
+    /// A throwaway key, not the release key: `openssl ecparam -name prime256v1 -genkey`, then
+    /// `openssl dgst -sha256 -sign` over `TEST_MESSAGE`.
+    const TEST_PUBLIC_KEY: [u8; 64] = [
+        0xed, 0x46, 0x69, 0x59, 0xcb, 0x5c, 0xde, 0x16, 0x37, 0x8e, 0x36, 0x58, 0x70, 0x8b, 0x93,
+        0x09, 0x8f, 0xaf, 0x85, 0x47, 0x8b, 0x50, 0x29, 0xfb, 0x0e, 0xdb, 0xc2, 0x74, 0x55, 0xa7,
+        0xd8, 0xaf, 0x33, 0x94, 0xa8, 0x54, 0x98, 0xeb, 0xdd, 0x08, 0xc3, 0x86, 0x5e, 0x5e, 0x52,
+        0x84, 0x37, 0x15, 0xdc, 0xf4, 0x7c, 0x75, 0x68, 0xea, 0x72, 0xd8, 0xa0, 0xc9, 0x98, 0x18,
+        0xfa, 0x71, 0xa0, 0x9a,
+    ];
+    const TEST_MESSAGE: &[u8] = b"Snowfall signature test";
+    const TEST_SIGNATURE: &[u8] = &[
+        0x30, 0x46, 0x02, 0x21, 0x00, 0x9d, 0x00, 0x26, 0x5e, 0xc0, 0x7c, 0x57, 0x1f, 0x17, 0xf2,
+        0x13, 0x95, 0xe5, 0x72, 0xa3, 0xd8, 0x44, 0x26, 0x65, 0xd1, 0x02, 0xc3, 0x27, 0x79, 0xba,
+        0x69, 0x53, 0xce, 0x7b, 0x47, 0x8d, 0x6c, 0x02, 0x21, 0x00, 0xc2, 0xc8, 0x44, 0x74, 0x4d,
+        0x11, 0x25, 0x55, 0xd7, 0x79, 0xe3, 0x02, 0xa2, 0x0d, 0x9a, 0x53, 0xa6, 0x4c, 0xc0, 0x9a,
+        0x31, 0x5d, 0xf1, 0x37, 0x44, 0x6b, 0x88, 0x59, 0x0f, 0xdb, 0xb0, 0x41,
+    ];
+
     #[test]
-    fn reads_the_release_checksum_file() {
-        let hash = "E54A96672319D5ED4A8E7BA6FB23102B5FEDBA23CCAB83F9A1B2C3D4E5F60718";
-        let line = format!("{hash}  snowfall-v0.1.4-windows-x64-setup.exe\r\n");
-        assert_eq!(parse_sha256_file(&line), Some(hash.to_ascii_lowercase()));
-        assert!(parse_sha256_file("").is_none());
-        assert!(parse_sha256_file("abc  file").is_none());
+    fn accepts_only_a_good_signature() {
+        assert!(verify_signature(
+            TEST_MESSAGE,
+            TEST_SIGNATURE,
+            &TEST_PUBLIC_KEY
+        ));
+        assert!(!verify_signature(
+            b"Snowfall signature tesT",
+            TEST_SIGNATURE,
+            &TEST_PUBLIC_KEY
+        ));
+        assert!(!verify_signature(
+            TEST_MESSAGE,
+            TEST_SIGNATURE,
+            &UPDATE_PUBLIC_KEY
+        ));
+        let mut tampered = TEST_SIGNATURE.to_vec();
+        tampered[10] ^= 1;
+        assert!(!verify_signature(TEST_MESSAGE, &tampered, &TEST_PUBLIC_KEY));
+        assert!(!verify_signature(TEST_MESSAGE, &[], &TEST_PUBLIC_KEY));
+    }
+
+    #[test]
+    fn reads_der_signatures() {
+        // Short integers are right-aligned; a leading sign byte is dropped.
+        let der = [0x30, 0x07, 0x02, 0x01, 0x05, 0x02, 0x02, 0x00, 0x80];
+        let raw = der_signature_to_raw(&der).unwrap();
+        assert_eq!(raw[31], 5);
+        assert_eq!(raw[63], 0x80);
+        assert!(raw[..31].iter().chain(&raw[32..63]).all(|&b| b == 0));
+        assert!(der_signature_to_raw(&[0x30, 0x03, 0x02, 0x01]).is_none());
+        assert!(der_signature_to_raw(&[0x30, 0x00]).is_none());
     }
 
     #[test]
