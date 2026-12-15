@@ -8,7 +8,7 @@ A lightweight **desktop overlay for Windows, Linux (X11) and macOS** that makes 
 - **Snow piles** on top of windows, on the taskbar ("Dock") and on the bottom edge of the screen ("Ground"). Piles are drawn *behind* windows that cover them.
 - Piles follow their window when you drag it. Drag a window fast and the snow flies off it.
 - Minimize or close a window and its pile crumbles and falls down.
-- **Clear snow** blows everything away with a swirling wind gust: a wave front sweeps across the screen, lifting the piles and the falling flakes with it. The wind direction (left or right) is chosen randomly each time, and snowfall resumes from the top once the screen is clear.
+- **Clear** blows everything away with a swirling wind gust: a wave front sweeps across the screen, lifting the piles and the falling flakes with it. The wind direction (left or right) is chosen randomly each time, and snowfall resumes from the top once the screen is clear.
 - **Mouse interaction:** move the cursor over a pile to plow the snow into a mound (it spills off the window edges), or over falling flakes to push them around. On the taskbar pile the cursor gradually erases snow in a circular area.
 - Tray icon (status bar item on macOS) with settings, global hotkey to quit, low CPU.
 
@@ -36,7 +36,7 @@ Get the latest version from the [Releases](https://github.com/Tomjerri1/Snowfall
 | Action | Windows | Linux | macOS |
 |---|---|---|---|
 | Open settings | Left-click the tray icon | Click the tray icon (settings are in its menu) | Click the status bar icon (settings are in its menu) |
-| Menu | Right-click the tray icon (Settings, Pause/Resume, Stop snowfall, Clear snow, Exit) | Tray menu | Status bar menu |
+| Menu | Right-click the tray icon (Settings, Pause/Resume, Stop, Clear, Exit) | Tray menu | Status bar menu |
 | Quit | `Ctrl+Alt+Q` or tray menu → Exit | `Ctrl+Alt+Q` or tray menu → Quit | `Ctrl+Option+Q` or menu → Quit |
 
 ## Settings
@@ -50,12 +50,12 @@ Get the latest version from the [Releases](https://github.com/Tomjerri1/Snowfall
 | Accumulate | Where snow collects: **Windows**, **Dock** (top of the taskbar), **Ground** (bottom of the screen) |
 | Height limit | On: piles stop at a fixed height. Off: piles keep growing until they fill the screen |
 | Mouse pushes snow | Cursor pushes falling flakes |
-| Pause / Clear snow | Freeze the simulation / blow all snow away with a wind gust (also while paused: only the gust moves, the rest of the snow stays frozen) |
-| Stop snowfall | No new snow falls; flakes in the air finish falling and the snow that has landed stays. Off again, snowfall resumes from the top |
+| Pause / Clear | Freeze the simulation / blow all snow away with a wind gust (also while paused: only the gust moves, the rest of the snow stays frozen) |
+| Stop | No new snow falls; flakes in the air finish falling and the snow that has landed stays. Off again, snowfall resumes from the top |
 
 On Linux and macOS the settings window is replaced by the tray menu: Intensity, Opacity, Strength and Frame rate are submenus of presets, the other settings are check items. "Dock" is the top of the panel or Dock.
 
-Settings are saved automatically and restored on the next start (Pause and Stop snowfall are not saved). The file is `settings.txt` in:
+Settings are saved automatically and restored on the next start (Pause and Stop are not saved). The file is `settings.txt` in:
 
 - Windows: `%APPDATA%\Snowfall\`
 - macOS: `~/Library/Application Support/Snowfall/`
