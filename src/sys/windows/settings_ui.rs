@@ -9,10 +9,10 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
     GetWorldTransform, InvalidateRect, MonitorFromPoint, RoundRect, SelectObject, SetBkMode,
-    SetGraphicsMode, SetTextColor, SetWorldTransform, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS,
-    DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL,
-    GM_ADVANCED, HGDIOBJ, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY,
+    SetDIBitsToDevice, SetGraphicsMode, SetTextColor, SetWorldTransform, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
+    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_BOLD,
+    FW_NORMAL, GM_ADVANCED, HGDIOBJ, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, PS_SOLID,
     TRANSPARENT, XFORM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -294,11 +294,25 @@ unsafe extern "system" fn settings_wnd_proc(
     match msg {
         WM_CREATE => {
             let _ = SetTimer(hwnd, 1, 250, None);
+            let _ = SetTimer(hwnd, ANIMATION_TIMER, 66, None);
             LRESULT(0)
         }
         WM_TIMER => {
             if wparam.0 == 1 {
                 let _ = InvalidateRect(hwnd, None, false);
+            } else if wparam.0 == ANIMATION_TIMER && IsWindowVisible(hwnd).as_bool() {
+                // Only the tiles move, and only while one of them is on.
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+                if ptr != 0 {
+                    let state = &(*(ptr as *const SettingsData)).state;
+                    if state.acc_windows.load(Ordering::Relaxed)
+                        || state.acc_dock.load(Ordering::Relaxed)
+                        || state.acc_ground.load(Ordering::Relaxed)
+                    {
+                        let tiles = tiles_rect(scale_for(GetDpiForWindow(hwnd)));
+                        let _ = InvalidateRect(hwnd, Some(&tiles), false);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -306,11 +320,25 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_PAINT => {
             let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            let scale = scale_for(GetDpiForWindow(hwnd));
 
-            let mut client_rect = RECT::default();
-            let _ = GetClientRect(hwnd, &mut client_rect);
-            let cx = client_rect.right - client_rect.left;
-            let cy = client_rect.bottom - client_rect.top;
+            // The icons' snowfall repaints only the tiles, many times a second: then only those are drawn, into a
+            // buffer of their size. Anything else redraws the whole window.
+            let tiles = tiles_rect(scale);
+            let p = ps.rcPaint;
+            let tiles_only = p.left >= tiles.left
+                && p.top >= tiles.top
+                && p.right <= tiles.right
+                && p.bottom <= tiles.bottom;
+            let mut area = RECT::default();
+            if tiles_only {
+                area = tiles;
+            } else {
+                let _ = GetClientRect(hwnd, &mut area);
+            }
+            let cx = area.right - area.left;
+            let cy = area.bottom - area.top;
 
             let mem_dc = CreateCompatibleDC(hdc);
             let hbmp = CreateCompatibleBitmap(hdc, cx, cy);
@@ -318,33 +346,56 @@ unsafe extern "system" fn settings_wnd_proc(
 
             // Background RGB(32,33,36) -> BGR: 0x00242120
             let bg_brush = CreateSolidBrush(COLORREF(0x00242120));
-            FillRect(mem_dc, &client_rect, bg_brush);
+            FillRect(
+                mem_dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: cx,
+                    bottom: cy,
+                },
+                bg_brush,
+            );
             let _ = DeleteObject(HGDIOBJ(bg_brush.0));
 
-            // Draw the 100% layout scaled to the window's DPI: shapes, pens and fonts all follow the transform.
-            let scale = scale_for(GetDpiForWindow(hwnd));
+            // Draw the 100% layout scaled to the window's DPI: shapes, pens and fonts all follow the transform. It
+            // also moves the drawn area to the buffer's origin.
             SetGraphicsMode(mem_dc, GM_ADVANCED);
             let _ = SetWorldTransform(
                 mem_dc,
                 &XFORM {
                     eM11: scale,
                     eM22: scale,
+                    eDx: -area.left as f32,
+                    eDy: -area.top as f32,
                     ..IDENTITY
                 },
             );
 
-            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if ptr != 0 {
                 let data = &*(ptr as *const SettingsData);
-                draw_content(mem_dc, &data.state);
+                if tiles_only {
+                    // Made once and kept: creating a font each frame costs more than drawing the tiles.
+                    static TILE_FONT: AtomicUsize = AtomicUsize::new(0);
+                    if TILE_FONT.load(Ordering::Relaxed) == 0 {
+                        TILE_FONT.store(normal_font().0 as usize, Ordering::Relaxed);
+                    }
+                    let font = HGDIOBJ(TILE_FONT.load(Ordering::Relaxed) as *mut std::ffi::c_void);
+                    let old_font = SelectObject(mem_dc, font);
+                    let _ = SetBkMode(mem_dc, TRANSPARENT);
+                    draw_tiles(mem_dc, &data.state, font);
+                    SelectObject(mem_dc, old_font);
+                } else {
+                    draw_content(mem_dc, &data.state);
+                }
             }
             // BitBlt reads the source in its logical units: copy the pixels one to one, untransformed.
             let _ = SetWorldTransform(mem_dc, &IDENTITY);
 
             let _ = BitBlt(
                 hdc,
-                0,
-                0,
+                area.left,
+                area.top,
                 cx,
                 cy,
                 mem_dc,
@@ -444,6 +495,7 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         WM_DESTROY => {
             let _ = KillTimer(hwnd, 1);
+            let _ = KillTimer(hwnd, ANIMATION_TIMER);
             let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             if ptr != 0 {
                 let _ = Box::from_raw(ptr as *mut SettingsData);
@@ -653,6 +705,20 @@ enum TileKind {
     Ground,
 }
 
+/// Redraws the tiles while one is on, so the snow on its icon falls (15 frames a second).
+const ANIMATION_TIMER: usize = 2;
+
+/// The Accumulate tiles' area in client pixels at `scale`.
+fn tiles_rect(scale: f32) -> RECT {
+    let device = |v: i32| (v as f32 * scale).round() as i32;
+    RECT {
+        left: device(MARGIN_X),
+        top: device(TILES_TOP),
+        right: device(MARGIN_X + 3 * TILE_WIDTH + 2 * TILE_GAP) + 1,
+        bottom: device(TILES_TOP + TILE_HEIGHT) + 1,
+    }
+}
+
 /// Size of a tile's icon in the 100% layout.
 const ICON_WIDTH: f32 = 40.0;
 const ICON_HEIGHT: f32 = 26.0;
@@ -691,7 +757,56 @@ fn snow_cap(pb: &mut tiny_skia::PathBuilder, x0: f32, x1: f32, y: f32, height: f
 
 /// The icon of a surface tile at `scale` (DPI / 96), as top-down opaque BGRA pixels with their width and height.
 /// It shows where the snow lies: on a window's top edge, on the taskbar, or along the bottom of the screen.
-fn tile_icon_pixels(kind: TileKind, on: bool, scale: f32) -> Option<(Vec<u8>, u32, u32)> {
+/// Falling flakes on a tile's icon: (x, phase 0..1, speed in px/s), and the band (top, bottom) they fall through.
+/// They fall into the snow, which is drawn over them.
+fn icon_flakes(kind: TileKind) -> (&'static [(f32, f32, f32)], f32, f32) {
+    match kind {
+        TileKind::Windows => (
+            &[(11.0, 0.55, 4.0), (19.0, 0.1, 5.0), (28.0, 0.8, 4.5)],
+            -1.5,
+            8.0,
+        ),
+        TileKind::Dock => (
+            &[
+                (10.0, 0.35, 6.0),
+                (16.5, 0.85, 7.5),
+                (23.0, 0.05, 6.5),
+                (29.5, 0.6, 7.0),
+            ],
+            2.5,
+            19.5,
+        ),
+        TileKind::Ground => (
+            &[
+                (10.0, 0.4, 6.5),
+                (16.5, 0.75, 7.0),
+                (23.0, 0.15, 6.0),
+                (29.5, 0.55, 7.5),
+            ],
+            2.5,
+            19.0,
+        ),
+    }
+}
+
+/// Seconds since the first call, for the icons' snowfall.
+fn animation_time() -> f32 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    // Wrapped so the f32 keeps its precision however long Snowfall runs.
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f32()
+        % 3600.0
+}
+
+/// `time` (seconds) moves the falling flakes of a tile that is on; a tile that is off shows them still.
+fn tile_icon_pixels(
+    kind: TileKind,
+    on: bool,
+    scale: f32,
+    time: f32,
+) -> Option<(Vec<u8>, u32, u32)> {
     use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
     let width = (ICON_WIDTH * scale).ceil() as u32;
@@ -707,21 +822,25 @@ fn tile_icon_pixels(kind: TileKind, on: bool, scale: f32) -> Option<(Vec<u8>, u3
         paint
     };
     // Lit when the surface collects snow, dimmed when it does not.
-    let (frame, fill, accent, snow) = if on {
+    let snow_rgb = if on {
+        (0xFF, 0xFF, 0xFF)
+    } else {
+        (0x8E, 0x91, 0x97)
+    };
+    let (frame, fill, accent) = if on {
         (
             rgb(0xE8, 0xEA, 0xED),
             rgb(0x3A, 0x3E, 0x47),
             rgb(0x78, 0xAA, 0xFF),
-            rgb(0xFF, 0xFF, 0xFF),
         )
     } else {
         (
             rgb(0x6E, 0x71, 0x77),
             rgb(0x34, 0x35, 0x3A),
             rgb(0x58, 0x5B, 0x61),
-            rgb(0x8E, 0x91, 0x97),
         )
     };
+    let snow = rgb(snow_rgb.0, snow_rgb.1, snow_rgb.2);
     let stroke = Stroke {
         width: 1.3,
         ..Default::default()
@@ -745,15 +864,27 @@ fn tile_icon_pixels(kind: TileKind, on: bool, scale: f32) -> Option<(Vec<u8>, u3
             pixmap.fill_rect(rect, paint, transform, None);
         }
     };
-    let flake = |pixmap: &mut Pixmap, x: f32, y: f32| {
-        if let Some(dot) = PathBuilder::from_circle(x, y, 1.0) {
-            pixmap.fill_path(&dot, &snow, FillRule::Winding, transform, None);
+    let flakes = |pixmap: &mut Pixmap| {
+        let (list, top, bottom) = icon_flakes(kind);
+        let span = bottom - top;
+        let t = if on { time } else { 0.0 };
+        for &(x, phase, speed) in list {
+            let y = top + (phase * span + t * speed) % span;
+            let x = x + (t * 1.3 + phase * std::f32::consts::TAU).sin() * 0.8;
+            // Fades in at the top of its band instead of popping up.
+            let mut paint = Paint::default();
+            let alpha = ((y - top) / 2.0).clamp(0.0, 1.0);
+            paint.set_color_rgba8(snow_rgb.0, snow_rgb.1, snow_rgb.2, (alpha * 255.0) as u8);
+            if let Some(dot) = PathBuilder::from_circle(x, y, 1.0) {
+                pixmap.fill_path(&dot, &paint, FillRule::Winding, transform, None);
+            }
         }
     };
 
     match kind {
         TileKind::Windows => {
             // An app window with its title bar, snow on its top edge.
+            flakes(&mut pixmap);
             let body = rounded(7.0, 9.0, 33.0, 25.0, 2.0)?;
             pixmap.fill_path(&body, &fill, FillRule::Winding, transform, None);
             fill_rect(&mut pixmap, 7.5, 9.5, 32.5, 14.0, &accent);
@@ -761,13 +892,12 @@ fn tile_icon_pixels(kind: TileKind, on: bool, scale: f32) -> Option<(Vec<u8>, u3
             let mut pb = PathBuilder::new();
             snow_cap(&mut pb, 6.0, 34.0, 9.0, 3.5);
             pixmap.fill_path(&pb.finish()?, &snow, FillRule::Winding, transform, None);
-            flake(&mut pixmap, 11.0, 2.5);
-            flake(&mut pixmap, 28.0, 1.5);
         }
         TileKind::Dock | TileKind::Ground => {
             // A screen; the dock has a taskbar along its bottom with snow on it, the ground has drifts.
             let screen = rounded(4.0, 1.5, 36.0, 25.0, 2.0)?;
             pixmap.fill_path(&screen, &fill, FillRule::Winding, transform, None);
+            flakes(&mut pixmap);
             let mut pb = PathBuilder::new();
             if kind == TileKind::Dock {
                 fill_rect(&mut pixmap, 4.5, 20.5, 35.5, 24.5, &accent);
@@ -786,9 +916,6 @@ fn tile_icon_pixels(kind: TileKind, on: bool, scale: f32) -> Option<(Vec<u8>, u3
             }
             pixmap.fill_path(&pb.finish()?, &snow, FillRule::Winding, transform, None);
             pixmap.stroke_path(&screen, &frame, &stroke, transform, None);
-            flake(&mut pixmap, 11.0, 7.0);
-            flake(&mut pixmap, 20.0, 10.5);
-            flake(&mut pixmap, 29.0, 6.0);
         }
     }
 
@@ -812,7 +939,7 @@ unsafe fn draw_tile_icon(
     let mut transform = IDENTITY;
     let _ = GetWorldTransform(hdc, &mut transform);
     let scale = transform.eM11;
-    let Some((pixels, width, height)) = tile_icon_pixels(kind, on, scale) else {
+    let Some((pixels, width, height)) = tile_icon_pixels(kind, on, scale, animation_time()) else {
         return;
     };
     let bmi = BITMAPINFO {
@@ -828,20 +955,19 @@ unsafe fn draw_tile_icon(
         ..Default::default()
     };
     let _ = SetWorldTransform(hdc, &IDENTITY);
-    StretchDIBits(
+    SetDIBitsToDevice(
         hdc,
-        (left as f32 * scale).round() as i32,
-        (top as f32 * scale).round() as i32,
-        width as i32,
-        height as i32,
+        (left as f32 * scale + transform.eDx).round() as i32,
+        (top as f32 * scale + transform.eDy).round() as i32,
+        width,
+        height,
         0,
         0,
-        width as i32,
-        height as i32,
-        Some(pixels.as_ptr().cast()),
+        0,
+        height,
+        pixels.as_ptr().cast(),
         &bmi,
         DIB_RGB_COLORS,
-        SRCCOPY,
     );
     let _ = SetWorldTransform(hdc, &transform);
 }
@@ -977,6 +1103,70 @@ unsafe fn draw_switch(
     let _ = DeleteObject(HGDIOBJ(white_brush.0));
 }
 
+/// The three Accumulate tiles.
+unsafe fn draw_tiles(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    state: &AppState,
+    hfont_normal: HGDIOBJ,
+) {
+    // Accumulate tiles
+    let acc_w = state.acc_windows.load(Ordering::Relaxed);
+    let acc_d = state.acc_dock.load(Ordering::Relaxed);
+    let acc_g = state.acc_ground.load(Ordering::Relaxed);
+
+    let t0_l = MARGIN_X;
+    let t1_l = t0_l + TILE_WIDTH + TILE_GAP;
+    let t2_l = t1_l + TILE_WIDTH + TILE_GAP;
+
+    draw_tile(
+        hdc,
+        "Windows",
+        acc_w,
+        t0_l,
+        TILES_TOP,
+        hfont_normal,
+        TileKind::Windows,
+    );
+    draw_tile(
+        hdc,
+        "Dock",
+        acc_d,
+        t1_l,
+        TILES_TOP,
+        hfont_normal,
+        TileKind::Dock,
+    );
+    draw_tile(
+        hdc,
+        "Ground",
+        acc_g,
+        t2_l,
+        TILES_TOP,
+        hfont_normal,
+        TileKind::Ground,
+    );
+}
+
+/// The label font of the settings window, 15 px Segoe UI at 100%.
+unsafe fn normal_font() -> windows::Win32::Graphics::Gdi::HFONT {
+    CreateFontW(
+        15,
+        0,
+        0,
+        0,
+        FW_NORMAL.0 as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        DEFAULT_QUALITY.0 as u32,
+        DEFAULT_PITCH.0 as u32,
+        windows::core::w!("Segoe UI"),
+    )
+}
+
 unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState) {
     let hfont_normal = CreateFontW(
         15,
@@ -1069,42 +1259,7 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
 
-    // Accumulate tiles
-    let acc_w = state.acc_windows.load(Ordering::Relaxed);
-    let acc_d = state.acc_dock.load(Ordering::Relaxed);
-    let acc_g = state.acc_ground.load(Ordering::Relaxed);
-
-    let t0_l = MARGIN_X;
-    let t1_l = t0_l + TILE_WIDTH + TILE_GAP;
-    let t2_l = t1_l + TILE_WIDTH + TILE_GAP;
-
-    draw_tile(
-        hdc,
-        "Windows",
-        acc_w,
-        t0_l,
-        TILES_TOP,
-        HGDIOBJ(hfont_normal.0),
-        TileKind::Windows,
-    );
-    draw_tile(
-        hdc,
-        "Dock",
-        acc_d,
-        t1_l,
-        TILES_TOP,
-        HGDIOBJ(hfont_normal.0),
-        TileKind::Dock,
-    );
-    draw_tile(
-        hdc,
-        "Ground",
-        acc_g,
-        t2_l,
-        TILES_TOP,
-        HGDIOBJ(hfont_normal.0),
-        TileKind::Ground,
-    );
+    draw_tiles(hdc, state, HGDIOBJ(hfont_normal.0));
 
     // Height limit switch
     let height_lmt = state.height_limit.load(Ordering::Relaxed);
@@ -1461,8 +1616,8 @@ mod tests {
     fn tile_icons_are_opaque_and_show_their_state() {
         for kind in [TileKind::Windows, TileKind::Dock, TileKind::Ground] {
             for scale in [1.0, 1.25, 2.0] {
-                let (on, w, h) = tile_icon_pixels(kind, true, scale).unwrap();
-                let (off, ..) = tile_icon_pixels(kind, false, scale).unwrap();
+                let (on, w, h) = tile_icon_pixels(kind, true, scale, 0.0).unwrap();
+                let (off, ..) = tile_icon_pixels(kind, false, scale, 0.0).unwrap();
                 assert_eq!(
                     (w, h),
                     ((40.0 * scale).ceil() as u32, (26.0 * scale).ceil() as u32)
@@ -1472,6 +1627,15 @@ mod tests {
                 assert!(on.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
                 assert_ne!(on, off);
             }
+        }
+    }
+
+    #[test]
+    fn snow_falls_only_on_tiles_that_are_on() {
+        for kind in [TileKind::Windows, TileKind::Dock, TileKind::Ground] {
+            let at = |on, time| tile_icon_pixels(kind, on, 1.25, time).unwrap().0;
+            assert_ne!(at(true, 0.0), at(true, 0.4));
+            assert_eq!(at(false, 0.0), at(false, 0.4));
         }
     }
 }
