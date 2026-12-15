@@ -61,6 +61,20 @@ fn main() {
     let dump_mode = std::env::args().any(|arg| arg == "--dump");
     let brushlog_mode = std::env::args().any(|arg| arg == "--brushlog");
 
+    // A second copy (started again by hand, or by autostart next to a running one) would draw its own snow over the
+    // first one's and add a second tray icon, so it quits. `--dump` only reports and may run alongside.
+    let _instance = if dump_mode {
+        None
+    } else {
+        match config::claim_instance() {
+            Some(lock) => Some(lock),
+            None => {
+                eprintln!("snowfall: already running");
+                return;
+            }
+        }
+    };
+
     let state = std::sync::Arc::new(app::AppState::new());
     config::load(&state);
     let mut backend = PlatformBackend::start(state.clone());
