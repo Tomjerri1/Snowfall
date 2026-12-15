@@ -84,6 +84,8 @@ impl Backend for WindowsBackend {
             let _ = timeBeginPeriod(1);
         }
         tracker::init();
+        // Off the main thread: deleting files must not delay the first frame.
+        std::thread::spawn(self_update::remove_old_downloads);
         let tray_thread = Some(tray::spawn_tray_thread(state.clone()));
         let overlay = overlay::Overlay::new();
         // Only Windows 11 knows the corner preference attribute; Windows 10 draws square corners.

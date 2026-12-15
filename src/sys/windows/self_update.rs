@@ -25,6 +25,17 @@ use crate::update::{
 const DOWNLOAD_HOST: &str = "github.com";
 const RELEASES_PATH: &str = "/Tomjerri1/Snowfall/releases/download";
 
+/// Where downloaded installers are kept until they run.
+fn download_dir() -> PathBuf {
+    std::env::temp_dir().join("snowfall-update")
+}
+
+/// Deletes installers left over from earlier updates. One that is still running (it has just started this new
+/// version) cannot be deleted yet; the next start removes it.
+pub fn remove_old_downloads() {
+    let _ = std::fs::remove_dir_all(download_dir());
+}
+
 /// Whether this copy was installed by the installer (and so can be updated by the next one), not unpacked from the
 /// zip: the installer leaves its uninstaller next to the executable.
 pub fn is_installed() -> bool {
@@ -72,7 +83,8 @@ fn download_and_run(tag: &str) -> Result<(), String> {
         return Err("bad signature".into());
     }
 
-    let dir = std::env::temp_dir().join("snowfall-update");
+    let dir = download_dir();
+    remove_old_downloads();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file: PathBuf = dir.join(name);
     std::fs::write(&file, &installer).map_err(|e| e.to_string())?;
