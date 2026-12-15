@@ -169,15 +169,32 @@ fn layout_point(hwnd: HWND, lparam: LPARAM) -> (i32, i32) {
     )
 }
 
-/// The settings window, if it is open.
-pub fn visible_hwnd() -> Option<HWND> {
+/// The settings window's frame on screen, if it is open.
+pub fn visible_rect() -> Option<RECT> {
     let hwnd_val = SETTINGS_HWND.load(Ordering::Acquire);
     if hwnd_val == 0 {
         return None;
     }
     let hwnd = HWND(hwnd_val as *mut std::ffi::c_void);
-    // SAFETY: a plain query; a stale handle only makes it return false.
-    unsafe { IsWindowVisible(hwnd) }.as_bool().then_some(hwnd)
+    let mut rect = RECT::default();
+    // SAFETY: plain queries; a stale handle only makes them fail. The visible frame, without the invisible
+    // resize borders, comes from DWM.
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return None;
+        }
+        if windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+            hwnd,
+            windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut std::ffi::c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_err()
+        {
+            let _ = GetWindowRect(hwnd, &mut rect);
+        }
+    }
+    Some(rect)
 }
 
 /// Toggle the settings window visibility or create it if not yet created.
