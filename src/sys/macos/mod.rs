@@ -35,12 +35,12 @@ pub struct MacBackend {
     state: Arc<AppState>,
     overlay: Overlay,
     tracker: Tracker,
+    /// `None` if Core Video has no display link for us: frames are then paced by sleeping.
+    vsync: Option<vsync::DisplayLink>,
     tray: Option<TrayUi>,
     /// Keeps the hotkey registered for as long as the backend lives.
     hotkey: Option<(GlobalHotKeyManager, HotKey)>,
     layout: RefCell<(Instant, Layout)>,
-    /// `None` if Core Video has no display link for us: frames are then paced by sleeping.
-    vsync: Option<vsync::DisplayLink>,
 }
 
 fn fatal(message: String) -> ! {
@@ -111,10 +111,10 @@ impl Backend for MacBackend {
             state,
             overlay,
             tracker: Tracker::new(),
+            vsync: vsync::DisplayLink::new(),
             tray,
             hotkey,
             layout: RefCell::new((Instant::now(), layout)),
-            vsync: vsync::DisplayLink::new(),
         }
     }
 
