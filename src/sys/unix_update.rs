@@ -3,7 +3,7 @@
 //! process has quit. A binary in a folder the user cannot write to (installed system-wide) cannot be updated this
 //! way; the tray then offers the release page instead.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,11 +32,13 @@ pub fn start(state: &Arc<AppState>, tag: String) {
     let state = state.clone();
     std::thread::spawn(move || {
         crate::config::save(&state);
-        match install(&tag) {
-            Ok(exe) => {
-                relaunch_after_exit(&exe, std::process::id());
-                state.quit.store(true, Ordering::Relaxed);
-            }
+        // Quit only once the new binary is in place and set to start after this process: if the helper cannot be
+        // started, keep running (the new version starts next time) and offer the release page.
+        let relaunched = install(&tag).and_then(|exe| {
+            relaunch_after_exit(&exe, std::process::id()).map_err(|e| e.to_string())
+        });
+        match relaunched {
+            Ok(()) => state.quit.store(true, Ordering::Relaxed),
             Err(_) => state
                 .update_state
                 .store(STATE_UPDATE_FAILED, Ordering::Release),
@@ -65,7 +67,13 @@ fn install(tag: &str) -> Result<PathBuf, String> {
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("no folder")?.to_path_buf();
-    let work = std::env::temp_dir().join(format!("snowfall-update-{}", std::process::id()));
+    // A fresh folder with an unguessable name that only this user can enter, created new: another user cannot
+    // prepare it in a shared /tmp and swap the unpacked binary.
+    let work = std::env::temp_dir().join(format!("snowfall-update-{:016x}", rand::random::<u64>()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&work)
+        .map_err(|e| e.to_string())?;
     let result = unpack_and_swap(&archive, &name, &stem, &work, &dir, &exe);
     let _ = std::fs::remove_dir_all(&work);
     result.map(|()| exe)
@@ -79,8 +87,6 @@ fn unpack_and_swap(
     dir: &Path,
     exe: &Path,
 ) -> Result<(), String> {
-    let _ = std::fs::remove_dir_all(work);
-    std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
     let tgz = work.join(name);
     std::fs::write(&tgz, archive).map_err(|e| e.to_string())?;
     let status = Command::new("tar")
@@ -97,22 +103,37 @@ fn unpack_and_swap(
     if !status.success() || !new_binary.is_file() {
         return Err("bad archive".into());
     }
-    // Staged next to the running binary, on the same file system, then swapped in with one rename: the running
-    // process keeps its old file, and the path never holds a half-written binary.
-    let staged = dir.join(".snowfall.update");
-    let swapped = std::fs::copy(&new_binary, &staged)
-        .and_then(|_| std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)))
+    // Staged next to the running binary, on the same file system, in a file of this attempt's own, written to disk,
+    // then swapped in with one rename: the running process keeps its old file, and the path never holds a
+    // half-written binary, even after a power loss.
+    let staged = dir.join(format!(".snowfall.update-{:016x}", rand::random::<u64>()));
+    let swapped = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(&staged)
+        .and_then(|mut file| {
+            std::io::copy(&mut std::fs::File::open(&new_binary)?, &mut file)?;
+            // The mode given at creation is narrowed by the umask.
+            file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+            // On macOS this is F_FULLFSYNC.
+            file.sync_all()
+        })
         .and_then(|()| std::fs::rename(&staged, exe));
     if let Err(e) = swapped {
         let _ = std::fs::remove_file(&staged);
         return Err(e.to_string());
     }
+    // Make the rename itself durable. Not every system can sync a folder; the swap is done either way.
+    if let Ok(folder) = std::fs::File::open(dir) {
+        let _ = folder.sync_all();
+    }
     Ok(())
 }
 
 /// Starts `exe` once process `pid` (this one) has exited, so the old and new overlays and tray icons never overlap.
-fn relaunch_after_exit(exe: &Path, pid: u32) {
-    let _ = Command::new("/bin/sh")
+fn relaunch_after_exit(exe: &Path, pid: u32) -> std::io::Result<()> {
+    Command::new("/bin/sh")
         .arg("-c")
         // Waits at most 10 s, in case the old process lingers unreaped.
         .arg(r#"i=0; while kill -0 "$1" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; exec "$0""#)
@@ -122,7 +143,8 @@ fn relaunch_after_exit(exe: &Path, pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
-        .spawn();
+        .spawn()
+        .map(drop)
 }
 
 #[cfg(test)]
@@ -161,6 +183,7 @@ mod tests {
         std::fs::create_dir_all(&install).unwrap();
         let exe = install.join("snowfall");
         std::fs::write(&exe, b"old").unwrap();
+        std::fs::create_dir(root.join("work")).unwrap();
         unpack_and_swap(&archive, &name, stem, &root.join("work"), &install, &exe).unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
@@ -168,8 +191,10 @@ mod tests {
             std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777,
             0o755
         );
-        assert!(!install.join(".snowfall.update").exists());
+        // Only the binary is left: no staging file.
+        assert_eq!(std::fs::read_dir(&install).unwrap().count(), 1);
         // A broken archive leaves the binary alone.
+        std::fs::create_dir(root.join("work2")).unwrap();
         assert!(
             unpack_and_swap(b"junk", &name, stem, &root.join("work2"), &install, &exe).is_err()
         );
@@ -186,7 +211,7 @@ mod tests {
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut old = Command::new("sleep").arg("1").spawn().unwrap();
 
-        relaunch_after_exit(&exe, old.id());
+        relaunch_after_exit(&exe, old.id()).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         assert!(
             !marker.exists(),
