@@ -46,15 +46,16 @@ const TILE_GAP: i32 = 15;
 
 const SWITCH1_TOP: i32 = 315;
 const SWITCH2_TOP: i32 = 360;
+const SWITCH3_TOP: i32 = 405;
 const SWITCH_ROW_HEIGHT: i32 = 35;
 const SWITCH_WIDTH: i32 = 44;
 const SWITCH_HEIGHT: i32 = 22;
 
-const FPS_TOP: i32 = 410;
-const BUTTON_TOP: i32 = 465;
-const UPDATE_TOP: i32 = 515;
+const FPS_TOP: i32 = 455;
+const BUTTON_TOP: i32 = 510;
+const UPDATE_TOP: i32 = 560;
 const CLIENT_WIDTH: i32 = 340;
-const CLIENT_HEIGHT: i32 = 570;
+const CLIENT_HEIGHT: i32 = 615;
 
 #[derive(Clone, Copy, PartialEq)]
 enum SliderKind {
@@ -849,6 +850,15 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
         HGDIOBJ(hfont_normal.0),
     );
 
+    // Autostart switch: read from the registry, where the installer may have set it too.
+    draw_switch(
+        hdc,
+        "Autostart",
+        super::autostart::is_enabled(),
+        SWITCH3_TOP,
+        HGDIOBJ(hfont_normal.0),
+    );
+
     // Frame rate row label
     let _ = SetTextColor(hdc, COLORREF(0x00DEDEDE));
     let mut rc_fps = RECT {
@@ -1069,6 +1079,10 @@ fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
         if (SWITCH2_TOP..=SWITCH2_TOP + SWITCH_ROW_HEIGHT).contains(&y) {
             let cur = state.mouse_flakes.load(Ordering::Relaxed);
             state.mouse_flakes.store(!cur, Ordering::Relaxed);
+            return true;
+        }
+        if (SWITCH3_TOP..=SWITCH3_TOP + SWITCH_ROW_HEIGHT).contains(&y) {
+            super::autostart::set_enabled(!super::autostart::is_enabled());
             return true;
         }
     }
