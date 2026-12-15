@@ -340,12 +340,12 @@ pub unsafe fn show_context_menu(hwnd: HWND, state: &Arc<AppState>) {
         }
 
         let is_stopped = state.snowfall_stopped.load(Ordering::Relaxed);
-        let _ = AppendMenuW(hmenu, MF_STRING, 1008, windows::core::w!("Stop snowfall"));
+        let _ = AppendMenuW(hmenu, MF_STRING, 1008, windows::core::w!("Stop"));
         if is_stopped {
             let _ = CheckMenuItem(hmenu, 1008, (MF_BYCOMMAND | MF_CHECKED).0);
         }
 
-        let _ = AppendMenuW(hmenu, MF_STRING, 1005, windows::core::w!("Clear snow"));
+        let _ = AppendMenuW(hmenu, MF_STRING, 1005, windows::core::w!("Clear"));
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
         let _ = AppendMenuW(hmenu, MF_STRING, 1006, windows::core::w!("Exit"));
 

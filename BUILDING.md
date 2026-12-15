@@ -48,11 +48,11 @@ To add a platform, implement `Backend` in a new `src/sys/<name>/` and export it 
    - Settled flakes increment column height values in discrete segment arrays.
    - A local slope-relaxation pass simulates angle-of-repose physics, allowing drifts to slide naturally off edges. A window's snow lies on a bed that follows its rounded top corners down at both ends (`Backend::corner_radius`: on Windows 11 8 px times the display scale, square on Windows 10; on macOS by version, 10 pt up to Sequoia, 26 pt on Tahoe, 20 pt from macOS 27; on Linux 12 px under GNOME, 5 px under KDE Plasma, times `GDK_SCALE`/`QT_SCALE_FACTOR`, square elsewhere) and clings to it; the end column stands at most a slope's step high, and what slides past it drops off the edge in a few lumps.
    - Piles hidden behind a window (for example the dock pile under a maximized window) do not stop flakes: they keep falling down to the pile's base line.
-   - Clear snow starts a directional wave front (random left or right) that turns pile columns into flying flakes. Falling flakes are swept by the same front, with a swirling motion on top of the wind. New snowfall resumes from the top once the screen is clear.
+   - Clear starts a directional wave front (random left or right) that turns pile columns into flying flakes. Falling flakes are swept by the same front, with a swirling motion on top of the wind. New snowfall resumes from the top once the screen is clear.
 
 4. Settings Persistence:
    - `src/config.rs` stores the settings as simple `key=value` lines in `settings.txt` in the per-user config directory (`%APPDATA%\Snowfall`, `~/Library/Application Support/Snowfall` or `$XDG_CONFIG_HOME/snowfall`).
-   - The file is loaded at startup, written about once per second after a change and once more on exit. Invalid values are ignored or clamped; Pause and Stop snowfall are intentionally not saved.
+   - The file is loaded at startup, written about once per second after a change and once more on exit. Invalid values are ignored or clamped; Pause and Stop are intentionally not saved.
 
 5. Tray & Settings UI:
    - Windows: a hidden message window owns the notification-area icon and a GDI settings window.

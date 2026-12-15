@@ -117,8 +117,8 @@ impl TrayUi {
 
         let pause = b.check("Pause", Action::Pause);
         add(&pause)?;
-        add(&flag(&mut b, "Stop snowfall", |s| &s.snowfall_stopped))?;
-        add(&b.button("Clear snow", Action::Clear))?;
+        add(&flag(&mut b, "Stop", |s| &s.snowfall_stopped))?;
+        add(&b.button("Clear", Action::Clear))?;
         add(&sep())?;
 
         let mut radios = Vec::new();
