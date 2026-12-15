@@ -151,6 +151,7 @@ fn main() {
     let mut win_rects: Vec<(isize, tiny_skia::Rect)> = Vec::new();
     let mut refresh_hz = backend.refresh_rate();
     let mut refresh_checked = Instant::now();
+    let mut bounds_checked = Instant::now();
 
     let mut last_saved_snapshot = config::snapshot(&state);
     let mut last_settings_check = Instant::now();
@@ -176,6 +177,29 @@ fn main() {
         if !backend.pump_events() {
             state.quit.store(true, Ordering::Relaxed);
             break;
+        }
+
+        // The displays may be added, removed or rearranged at any time, also while paused or hidden: the overlay
+        // then covers the new virtual screen.
+        if bounds_checked.elapsed() >= REFRESH_RATE_RECHECK {
+            bounds_checked = Instant::now();
+            if backend.update_bounds() {
+                let new_bounds = backend.bounds();
+                let (w, h) = snow_size(new_bounds);
+                let shift = (
+                    (bounds.0 - new_bounds.0) as f32,
+                    (bounds.1 - new_bounds.1) as f32,
+                );
+                snow.resize(w, h, shift);
+                for (_, rect) in &mut win_rects {
+                    *rect = snow::shift_rect(*rect, shift);
+                }
+                bounds = new_bounds;
+                (origin_x, origin_y) = (bounds.0, bounds.1);
+                prev_cursor_pos = None;
+                // Rebuild the windows and segments in the new coordinates on the next frame.
+                last_snapshot_time = Instant::now() - safety_interval;
+            }
         }
 
         if state.clear_requested.swap(false, Ordering::Relaxed) {
@@ -660,21 +684,6 @@ fn main() {
             }
             // The display scale, and with it the windows' corner radius, may change while running.
             snow.set_corner_radius(backend.corner_radius());
-            // So may the displays themselves: the overlay then covers the new virtual screen.
-            if backend.update_bounds() {
-                let new_bounds = backend.bounds();
-                let (w, h) = snow_size(new_bounds);
-                let shift = (
-                    (bounds.0 - new_bounds.0) as f32,
-                    (bounds.1 - new_bounds.1) as f32,
-                );
-                snow.resize(w, h, shift);
-                bounds = new_bounds;
-                (origin_x, origin_y) = (bounds.0, bounds.1);
-                prev_cursor_pos = None;
-                // Rebuild the windows and segments in the new coordinates on the next frame.
-                last_snapshot_time = Instant::now() - safety_interval;
-            }
             refresh_checked = Instant::now();
         }
 
