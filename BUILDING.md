@@ -59,6 +59,7 @@ To add a platform, implement `Backend` in a new `src/sys/<name>/` and export it 
    - X11: a StatusNotifierItem over D-Bus (`ksni`); the menu is rebuilt from `AppState` each time it opens.
    - macOS: a status item (`tray-icon`) whose check marks are re-synced from `AppState` after every click.
    - Linux and macOS share the preset tables and the icon in `src/sys/tray_shared.rs`.
+   - Autostart on Linux and macOS (`src/sys/unix_autostart.rs`) writes an XDG autostart desktop entry or a LaunchAgent for the running executable.
 
 ## CLI Debugging Flags
 

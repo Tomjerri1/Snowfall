@@ -52,6 +52,7 @@ Get the latest version from the [Releases](https://github.com/Tomjerri1/Snowfall
 | Mouse pushes snow | Cursor pushes falling flakes |
 | Pause / Clear | Freeze the simulation / blow all snow away with a wind gust (also while paused: only the gust moves, the rest of the snow stays frozen) |
 | Stop | No new snow falls; flakes in the air finish falling and the snow that has landed stays. Off again, snowfall resumes from the top |
+| Autostart | Start Snowfall when you log in. Windows: the `Snowfall` entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (the same one the installer's option writes). Linux: `~/.config/autostart/snowfall.desktop`. macOS: the LaunchAgent `~/Library/LaunchAgents/io.github.tomjerri1.snowfall.plist` |
 
 On Linux and macOS the settings window is replaced by the tray menu: Intensity, Opacity, Strength and Frame rate are submenus of presets, the other settings are check items. "Dock" is the top of the panel or Dock.
 
