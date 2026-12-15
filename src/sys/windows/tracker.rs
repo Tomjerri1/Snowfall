@@ -718,4 +718,13 @@ mod tests {
         assert_eq!(MOVING_HWND.load(Ordering::Relaxed), 0);
         assert!(DIRTY.load(Ordering::Relaxed));
     }
+
+    #[test]
+    fn closed_windows_leave_the_ignore_list() {
+        // Not a window handle: like the handle of a minimized window that was closed.
+        let closed = 0x7FFF_FFE0;
+        IGNORED.lock().unwrap().push(closed);
+        prune_ignored();
+        assert!(!IGNORED.lock().unwrap().contains(&closed));
+    }
 }
