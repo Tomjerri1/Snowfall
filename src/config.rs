@@ -30,6 +30,38 @@ fn config_path() -> Option<PathBuf> {
     Some(config_dir()?.join("settings.txt"))
 }
 
+/// Held for as long as this Snowfall runs; the lock is released when the process ends, however it ends.
+pub struct InstanceLock {
+    _file: Option<std::fs::File>,
+}
+
+/// Claims the lock file in the config folder so that only one Snowfall runs per user. Returns `None` if another
+/// one holds it. If the lock cannot be taken for any other reason (no config folder, a file system without
+/// locks), Snowfall runs anyway.
+pub fn claim_instance() -> Option<InstanceLock> {
+    match config_dir() {
+        Some(dir) => claim_instance_in(&dir),
+        None => Some(InstanceLock { _file: None }),
+    }
+}
+
+fn claim_instance_in(dir: &std::path::Path) -> Option<InstanceLock> {
+    let _ = std::fs::create_dir_all(dir);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("instance.lock"));
+    let Ok(file) = file else {
+        return Some(InstanceLock { _file: None });
+    };
+    match file.try_lock() {
+        Ok(()) => Some(InstanceLock { _file: Some(file) }),
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        Err(std::fs::TryLockError::Error(_)) => Some(InstanceLock { _file: None }),
+    }
+}
+
 /// Current values of all persisted settings, used to detect changes.
 pub fn snapshot(state: &AppState) -> [usize; 9] {
     [
@@ -113,6 +145,17 @@ pub fn save(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_instance_holds_the_lock() {
+        let dir = std::env::temp_dir().join(format!("snowfall-lock-test-{}", std::process::id()));
+        let first = claim_instance_in(&dir);
+        assert!(first.is_some());
+        assert!(claim_instance_in(&dir).is_none());
+        drop(first);
+        assert!(claim_instance_in(&dir).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn defaults() {
