@@ -40,6 +40,16 @@ objc2-quartz-core = "0.3"
 tray-icon = "0.26"
 global-hotkey = "0.10"
 
+# Checking the signature of an update (Windows uses the system's BCrypt instead).
+[target.'cfg(unix)'.dependencies]
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = { version = "0.10", default-features = false }
+
+# On Windows only for tests, which check BCrypt and p256 agree.
+[dev-dependencies]
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = { version = "0.10", default-features = false }
+
 [build-dependencies]
 winresource = "0.1"
 

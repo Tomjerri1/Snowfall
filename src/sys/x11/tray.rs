@@ -114,10 +114,17 @@ impl ksni::Tray for SnowTray {
                     .lock()
                     .map(|t| t.clone())
                     .unwrap_or_default();
-                button(format!("Download update {tag}"), |_: &mut SnowTray| {
-                    open_releases_page()
+                button(format!("Update to {tag}"), move |tray: &mut SnowTray| {
+                    crate::sys::unix_update::start(&tray.state, tag.clone())
                 })
             }
+            update::STATE_DOWNLOADING => {
+                button("Downloading update...".into(), |_: &mut SnowTray| {})
+            }
+            update::STATE_UPDATE_FAILED => button(
+                "Update failed (open download page)".into(),
+                |_: &mut SnowTray| open_releases_page(),
+            ),
             other => {
                 let label = match other {
                     update::STATE_UP_TO_DATE => "Up to date (check again)",

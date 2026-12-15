@@ -21,6 +21,9 @@ mod curl_http;
 #[cfg(unix)]
 pub use curl_http::http_get;
 
+#[cfg(unix)]
+mod unix_update;
+
 #[cfg(all(unix, not(target_os = "macos")))]
 mod x11;
 #[cfg(all(unix, not(target_os = "macos")))]

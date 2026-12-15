@@ -208,9 +208,17 @@ impl TrayUi {
             }
             Action::Update => match state.update_state.load(Ordering::Relaxed) {
                 update::STATE_AVAILABLE => {
+                    let tag = state
+                        .update_tag
+                        .lock()
+                        .map(|t| t.clone())
+                        .unwrap_or_default();
+                    crate::sys::unix_update::start(state, tag);
+                }
+                update::STATE_UPDATE_FAILED => {
                     let _ = std::process::Command::new("open").arg(RELEASES_URL).spawn();
                 }
-                update::STATE_CHECKING => {}
+                update::STATE_CHECKING | update::STATE_DOWNLOADING => {}
                 _ => update::start_check(state, || {}),
             },
         }
@@ -242,8 +250,10 @@ impl TrayUi {
                     .lock()
                     .map(|t| t.clone())
                     .unwrap_or_default();
-                format!("Download update {tag}")
+                format!("Update to {tag}")
             }
+            update::STATE_DOWNLOADING => "Downloading update...".to_string(),
+            update::STATE_UPDATE_FAILED => "Update failed (open download page)".to_string(),
             _ => "Check for updates".to_string(),
         };
         self.update.set_text(label);
