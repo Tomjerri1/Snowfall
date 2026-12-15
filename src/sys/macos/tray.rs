@@ -137,7 +137,7 @@ impl TrayUi {
             radios.push(radio);
         }
 
-        let accumulate = Submenu::new("Accumulate on", true);
+        let accumulate = Submenu::new("Accumulate", true);
         for (label, field) in [
             ("Windows", (|s| &s.acc_windows) as FlagField),
             ("Dock", |s| &s.acc_dock),
