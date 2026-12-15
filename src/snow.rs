@@ -1982,8 +1982,6 @@ impl Snow {
             }
 
             let mut landed = false;
-            // Landed where a window hides the pile: the flake is gone, the pile does not grow.
-            let mut hidden_landing = false;
             let mut land_seg_owner = None;
             let mut side_hit = None;
 
@@ -2000,24 +1998,21 @@ impl Snow {
                             let col_idx = ((flake.x - pile.x_start) / 2.0).floor() as i32;
                             if col_idx >= 0 && (col_idx as usize) < pile.heights.len() {
                                 let h = pile.heights[col_idx as usize];
-                                let mut surface_y = pile.y + pile.drop(col_idx as usize) - h;
+                                let surface_y = pile.y + pile.drop(col_idx as usize) - h;
                                 // On a rounded corner the snow lies lower, so the band reaches lower too.
-                                let mut land_limit = seg.y + 10.0 + pile.drop(col_idx as usize);
-                                let mut covered = false;
+                                let land_limit = seg.y + 10.0 + pile.drop(col_idx as usize);
                                 if is_floor_like(seg.owner) {
-                                    // If the base of this pile is covered by a window, the pile is not visible here:
-                                    // the flake falls down to the base line and is gone there, without piling up
-                                    // out of sight behind the window.
+                                    // Where a window covers the base of this pile, the pile is not visible: the flake
+                                    // falls on past it, down over the window, instead of piling up out of sight.
                                     let probe_y = pile.y - 1.0;
-                                    covered = self.window_rects.iter().any(|(_, r)| {
+                                    let covered = self.window_rects.iter().any(|(_, r)| {
                                         flake.x >= r.x()
                                             && flake.x <= r.x() + r.width()
                                             && probe_y >= r.y()
                                             && probe_y <= r.y() + r.height()
                                     });
                                     if covered {
-                                        surface_y = pile.y - 1.0;
-                                        land_limit = seg.y + 24.0;
+                                        continue;
                                     }
                                 }
                                 // Also a fast flake that crossed the landing band within one frame, as long as it
@@ -2027,7 +2022,6 @@ impl Snow {
                                     prev_y <= land_limit && prev_x >= seg.x1 && prev_x <= seg.x2;
                                 if flake.y >= surface_y && (in_band || swept) {
                                     landed = true;
-                                    hidden_landing = covered;
                                     land_seg_owner = seg.owner;
                                     // Blown in from beside a window's end, below the snow's surface there, it hit
                                     // the side of the drift rather than landing on top of it.
@@ -2049,11 +2043,7 @@ impl Snow {
             }
 
             if landed {
-                if let Some(pile) = self
-                    .piles
-                    .get_mut(&land_seg_owner)
-                    .filter(|_| !hidden_landing)
-                {
+                if let Some(pile) = self.piles.get_mut(&land_seg_owner) {
                     // Snow that hit the side of a drift does not pile up on its end into a wall: it joins what
                     // slides off that end.
                     if let Some(side) = side_hit {
@@ -2998,9 +2988,13 @@ mod tests {
             7,
             tiny_skia::Rect::from_xywh(0.0, 0.0, 400.0, 500.0).unwrap(),
         )];
+        let mut fell_past = false;
         for _ in 0..1200 {
             s.update(0.05, &segs);
+            // Behind the window the snow falls on past the dock line.
+            fell_past |= s.flakes.iter().any(|f| f.x < 390.0 && f.y > 520.0);
         }
+        assert!(fell_past);
         let heights = &s.piles[&dock].heights;
         let behind = heights[..195].iter().cloned().fold(0.0f32, f32::max);
         let beside = heights[205..].iter().cloned().fold(0.0f32, f32::max);
