@@ -217,6 +217,10 @@ impl TrayUi {
                 }
                 update::STATE_UPDATE_FAILED => {
                     let _ = std::process::Command::new("open").arg(RELEASES_URL).spawn();
+                    // The item then offers a new check, and with it another try.
+                    state
+                        .update_state
+                        .store(update::STATE_IDLE, Ordering::Release);
                 }
                 update::STATE_CHECKING | update::STATE_DOWNLOADING => {}
                 _ => update::start_check(state, || {}),

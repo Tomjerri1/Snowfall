@@ -123,7 +123,13 @@ impl ksni::Tray for SnowTray {
             }
             update::STATE_UPDATE_FAILED => button(
                 "Update failed (open download page)".into(),
-                |_: &mut SnowTray| open_releases_page(),
+                |tray: &mut SnowTray| {
+                    open_releases_page();
+                    // The item then offers a new check, and with it another try.
+                    tray.state
+                        .update_state
+                        .store(update::STATE_IDLE, Ordering::Release);
+                },
             ),
             other => {
                 let label = match other {
