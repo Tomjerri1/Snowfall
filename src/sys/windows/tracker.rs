@@ -417,7 +417,16 @@ unsafe extern "system" fn enum_window_callback(hwnd: HWND, lparam: LPARAM) -> BO
     BOOL(1)
 }
 
+/// Forgets minimized windows that have since been closed. Without this the list only grows, and Windows may later
+/// hand a closed window's handle to a new window, which would then never get snow.
+fn prune_ignored() {
+    if let Ok(mut ignored) = IGNORED.lock() {
+        ignored.retain(|&hwnd| unsafe { IsWindow(HWND(hwnd as *mut c_void)) }.as_bool());
+    }
+}
+
 pub fn snapshot(own_hwnd: HWND) -> Vec<WindowInfo> {
+    prune_ignored();
     let mut data = EnumData {
         own_hwnd,
         windows: Vec::new(),
