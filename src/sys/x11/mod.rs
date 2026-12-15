@@ -30,6 +30,8 @@ use x11rb::protocol::Event;
 const KEYSYM_Q: u32 = 0x71;
 const KEYSYM_UPPER_Q: u32 = 0x51;
 const MONITOR_CACHE: Duration = Duration::from_secs(1);
+/// How often the overlay checks that it is still above all other windows.
+const TOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
 pub struct X11Backend {
     c: Arc<Conn>,
@@ -39,6 +41,8 @@ pub struct X11Backend {
     quit: bool,
     tray: Option<ksni::blocking::Handle<SnowTray>>,
     monitors: Mutex<Option<(Instant, Vec<Monitor>)>>,
+    /// When the overlay last checked that no other window covers it.
+    top_checked: Instant,
 }
 
 fn fatal(message: String) -> ! {
@@ -129,6 +133,7 @@ impl Backend for X11Backend {
             quit: false,
             tray,
             monitors: Mutex::new(None),
+            top_checked: Instant::now(),
         }
     }
 
@@ -191,6 +196,22 @@ impl Backend for X11Backend {
 
     fn set_overlay_visible(&mut self, visible: bool) {
         self.overlay.set_visible(visible);
+        // Like on Windows: a window mapped or raised later may end up above the overlay, hiding the snow; check the
+        // stacking order a few times a second and put the overlay back on top.
+        if visible && self.top_checked.elapsed() >= TOP_CHECK_INTERVAL {
+            self.top_checked = Instant::now();
+            let topmost = self
+                .c
+                .conn
+                .query_tree(self.c.root)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .and_then(|tree| tree.children.last().copied());
+            if topmost.is_some_and(|top| top != self.overlay.window()) {
+                self.overlay.raise();
+                let _ = self.c.conn.flush();
+            }
+        }
     }
 
     fn snapshot(&self) -> Vec<WindowInfo> {
