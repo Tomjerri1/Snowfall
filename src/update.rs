@@ -170,7 +170,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(data).into()
 }
 
-/// `AppState::update_state` values.
+/// `AppState::update_state` values. No check has run yet, or the last outcome was cleared.
+pub const STATE_IDLE: usize = 0;
 pub const STATE_CHECKING: usize = 1;
 pub const STATE_UP_TO_DATE: usize = 2;
 pub const STATE_AVAILABLE: usize = 3;
