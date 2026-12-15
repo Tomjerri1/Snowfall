@@ -208,7 +208,8 @@ impl Backend for X11Backend {
             .swap(false, std::sync::atomic::Ordering::Relaxed)
         {
             if self.settings.is_none() {
-                match SettingsWindow::new(self.c.clone()) {
+                let monitors = self.monitors();
+                match SettingsWindow::new(self.c.clone(), &monitors) {
                     Ok(window) => {
                         self.tracker.ignore_settings_window(window.window());
                         self.settings = Some(window);

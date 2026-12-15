@@ -56,8 +56,8 @@ pub struct Actions {
     pub set_autostart: fn(bool) -> bool,
     /// Downloads and installs release `tag`, then restarts (see `update::start_check` for the check before it).
     pub start_update: fn(&Arc<AppState>, String),
-    /// Opens a web page in the browser.
-    pub open_url: fn(&str),
+    /// Opens a web page in the browser. Returns whether the browser could be started.
+    pub open_url: fn(&str) -> bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -75,12 +75,20 @@ pub struct Fonts {
 
 impl Fonts {
     /// The system's UI font: San Francisco on macOS, fontconfig's `sans-serif` (DejaVu Sans, Noto Sans, Cantarell,
-    /// ...) on Linux.
+    /// ...) on Linux. A desktop always has one (GTK and Qt need it); without any, the window's labels are left out,
+    /// and this says why.
     pub fn load() -> Self {
-        Self {
+        let fonts = Self {
             regular: system_font(false),
             bold: system_font(true),
+        };
+        if fonts.regular.is_none() {
+            eprintln!(
+                "snowfall: no UI font found (fontconfig's sans-serif, DejaVu Sans or Liberation Sans): \
+                 the settings window shows no labels"
+            );
         }
+        fonts
     }
 }
 
@@ -667,8 +675,10 @@ fn set_slider(state: &AppState, slider: Slider, x: i32) {
     }
 }
 
+/// Turns `flag` over in one step, so a click here and one in the tray at the same moment cannot both read the old
+/// value and leave it unchanged.
 fn flip(flag: &AtomicBool) {
-    flag.store(!flag.load(Ordering::Relaxed), Ordering::Relaxed);
+    flag.fetch_xor(true, Ordering::Relaxed);
 }
 
 /// A click outside the sliders. Returns whether anything changed.
@@ -721,11 +731,13 @@ fn click(state: &Arc<AppState>, actions: &Actions, x: i32, y: i32) -> bool {
             update::STATE_DOWNLOADING | update::STATE_CHECKING => {}
             update::STATE_AVAILABLE => (actions.start_update)(state, update_tag(state)),
             update::STATE_UPDATE_FAILED => {
-                (actions.open_url)(RELEASES_URL);
-                // The button then offers a new check, and with it another try.
-                state
-                    .update_state
-                    .store(update::STATE_IDLE, Ordering::Release);
+                // Once the page is open, the button offers a new check, and with it another try. If no browser
+                // could be started, it keeps offering the page.
+                if (actions.open_url)(RELEASES_URL) {
+                    state
+                        .update_state
+                        .store(update::STATE_IDLE, Ordering::Release);
+                }
             }
             _ => update::start_check(state, || {}),
         }
@@ -763,7 +775,7 @@ mod tests {
             start_update: |_, _| {
                 UPDATES.fetch_add(1, Ordering::Relaxed);
             },
-            open_url: |_| {},
+            open_url: |_| true,
         }
     }
 
@@ -787,6 +799,31 @@ mod tests {
                 .iter()
                 .any(|px| px[..3] == [ACCENT.0, ACCENT.1, ACCENT.2]));
         }
+    }
+
+    #[test]
+    fn the_labels_are_drawn() {
+        let fonts = Fonts::load();
+        assert!(fonts.regular.is_some(), "no UI font on this machine");
+        let state = AppState::new();
+        let with = SettingsView::new(fonts)
+            .render(&state, &actions(), 1.0, 0.0)
+            .unwrap();
+        let without = SettingsView::new(Fonts {
+            regular: None,
+            bold: None,
+        })
+        .render(&state, &actions(), 1.0, 0.0)
+        .unwrap();
+        // The "Frame rate" label's box: background only without a font, light text with one.
+        let lit = |pixmap: &Pixmap| {
+            (FPS_TOP..FPS_TOP + 40)
+                .flat_map(|y| (20..118).map(move |x| (x, y)))
+                .filter(|&(x, y)| pixmap.pixel(x as u32, y as u32).unwrap().red() > 150)
+                .count()
+        };
+        assert_eq!(lit(&without), 0);
+        assert!(lit(&with) > 30);
     }
 
     #[test]

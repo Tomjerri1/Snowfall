@@ -31,7 +31,10 @@ fn linux_actions() -> Actions {
         set_autostart: crate::sys::unix_autostart::set_enabled,
         start_update: crate::sys::unix_update::start,
         open_url: |url| {
-            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+            std::process::Command::new("xdg-open")
+                .arg(url)
+                .spawn()
+                .is_ok()
         },
     }
 }
@@ -57,14 +60,19 @@ fn desktop_scale(c: &Conn) -> f32 {
         (key.trim() == "Xft.dpi")
             .then(|| value.trim().parse::<f32>().ok())
             .flatten()
+            .filter(|dpi| dpi.is_finite() && *dpi > 0.0)
     });
     let scale = dpi.map(|dpi| dpi / 96.0).or_else(|| {
         std::env::var("GDK_SCALE")
             .ok()
-            .and_then(|v| v.trim().parse().ok())
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|scale| scale.is_finite())
     });
     scale.unwrap_or(1.0).clamp(1.0, 4.0)
 }
+
+/// Where the window's client area starts on the root window, and its frame extents (left, right, top, bottom).
+type Place = ((i32, i32), (i32, i32, i32, i32));
 
 pub struct SettingsWindow {
     c: Arc<Conn>,
@@ -79,18 +87,26 @@ pub struct SettingsWindow {
     visible: bool,
     dirty: bool,
     drawn: Instant,
-    /// The window's client area on the root window, and when it was read.
-    place: Option<(i32, i32)>,
+    /// The window's client area on the root window and its frame extents (left, right, top, bottom), and when they
+    /// were read.
+    place: Option<Place>,
     placed: Instant,
 }
 
 impl SettingsWindow {
-    /// Creates the window, hidden.
-    pub fn new(c: Arc<Conn>) -> Result<Self, String> {
+    /// Creates the window, hidden, sized for the desktop's scale but never taller than the primary monitor's work
+    /// area (with room for a title bar), so every control stays on screen.
+    pub fn new(c: Arc<Conn>, monitors: &[Monitor]) -> Result<Self, String> {
         let a = &c.atoms;
         let screen = c.screen();
         let (depth, visual) = (screen.root_depth, screen.root_visual);
-        let scale = desktop_scale(&c);
+        let mut scale = desktop_scale(&c);
+        if let Some(m) = monitors.first() {
+            let room = (m.work_bottom - m.work_top - 60) as f32 / CLIENT_HEIGHT as f32;
+            if room > 0.5 {
+                scale = scale.min(room);
+            }
+        }
         let width = (CLIENT_WIDTH as f32 * scale).round() as u16;
         let height = (CLIENT_HEIGHT as f32 * scale).round() as u16;
         let err = |e: x11rb::errors::ConnectionError| e.to_string();
@@ -266,8 +282,20 @@ impl SettingsWindow {
                 let (x, _) = self.layout_point(ev.event_x, ev.event_y);
                 self.dirty |= self.view.drag(state, x);
             }
-            Event::ButtonRelease(ev) if ev.event == self.window => self.view.release(),
+            Event::ButtonRelease(ev) if ev.event == self.window && ev.detail == 1 => {
+                self.view.release()
+            }
             Event::ConfigureNotify(ev) if ev.window == self.window => self.place = None,
+            // The window manager may hide it too (minimizing) and show it again.
+            Event::UnmapNotify(ev) if ev.window == self.window => {
+                self.visible = false;
+                self.view.release();
+                self.place = None;
+            }
+            Event::MapNotify(ev) if ev.window == self.window => {
+                self.visible = true;
+                self.dirty = true;
+            }
             Event::ClientMessage(ev)
                 if ev.window == self.window
                     && ev.type_ == a.WM_PROTOCOLS
@@ -314,23 +342,38 @@ impl SettingsWindow {
         );
     }
 
-    /// The open window's client area on the root window as (left, top, right, bottom), for keeping snow off it.
+    /// The open window on the root window as (left, top, right, bottom), with the window manager's frame (title bar
+    /// and borders) when it has one, for keeping snow off it.
     pub fn screen_rect(&mut self) -> Option<(i32, i32, i32, i32)> {
         if !self.visible {
             return None;
         }
         if self.place.is_none() || self.placed.elapsed() >= PLACE {
             self.placed = Instant::now();
-            self.place = self
+            let origin = self
                 .c
                 .conn
                 .translate_coordinates(self.window, self.c.root, 0, 0)
                 .ok()
                 .and_then(|cookie| cookie.reply().ok())
                 .map(|reply| (i32::from(reply.dst_x), i32::from(reply.dst_y)));
+            // Left, right, top, bottom.
+            let frame = self
+                .c
+                .property_cardinal(self.window, self.c.atoms._NET_FRAME_EXTENTS);
+            let extents = match frame[..] {
+                [l, r, t, b] => (l as i32, r as i32, t as i32, b as i32),
+                _ => (0, 0, 0, 0),
+            };
+            self.place = origin.map(|o| (o, extents));
         }
-        let (x, y) = self.place?;
-        Some((x, y, x + i32::from(self.width), y + i32::from(self.height)))
+        let ((x, y), (l, r, t, b)) = self.place?;
+        Some((
+            x - l,
+            y - t,
+            x + i32::from(self.width) + r,
+            y + i32::from(self.height) + b,
+        ))
     }
 }
 
