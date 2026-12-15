@@ -5,6 +5,10 @@
 
 use std::process::{Command, Stdio};
 
+/// The most an API response may hold: the latest-release JSON is tens of KB.
+const MAX_RESPONSE: &str = "1048576";
+
+/// GETs an API response over HTTPS, following redirects only to HTTPS and refusing anything over 1 MB.
 pub fn http_get(host: &str, path: &str) -> Result<String, String> {
     let url = format!("https://{}{}", host, path);
     let output = Command::new("curl")
@@ -13,6 +17,12 @@ pub fn http_get(host: &str, path: &str) -> Result<String, String> {
             "--show-error",
             "--fail",
             "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-filesize",
+            MAX_RESPONSE,
             "--max-time",
             "10",
             "--header",
