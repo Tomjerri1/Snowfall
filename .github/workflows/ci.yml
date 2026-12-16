@@ -41,6 +41,14 @@ jobs:
       - run: cargo build --locked
       - run: cargo test --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings
+      # The release packages, built from a release binary, so the packaging scripts are checked on every change.
+      - name: Package deb and AppImage
+        run: |
+          cargo build --release --locked
+          packaging/linux/build-deb.sh target/release/snowfall v0.0.0-ci snowfall-ci.deb
+          packaging/linux/build-appimage.sh target/release/snowfall snowfall-ci.AppImage
+          dpkg-deb --info snowfall-ci.deb
+          ls -l snowfall-ci.deb snowfall-ci.AppImage
 
   test-macos:
     runs-on: macos-latest

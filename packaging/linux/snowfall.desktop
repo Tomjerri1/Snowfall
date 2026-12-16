@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Snowfall
+Comment=Snow on your desktop
+Exec=snowfall
+Icon=snowfall
+Terminal=false
+Categories=Utility;
+StartupNotify=false

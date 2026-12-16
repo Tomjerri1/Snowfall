@@ -23,7 +23,11 @@ Get the latest version from the [Releases](https://github.com/Tomjerri1/Snowfall
 
 **Linux (x86-64, X11)**
 
-- **`snowfall-*-linux-x64.tar.gz`**: extract it and run `./snowfall`. See [Linux notes](#linux-notes) for what the desktop needs.
+- **`snowfall-*-linux-amd64.deb`** (Ubuntu, Linux Mint, Debian and their derivatives): open it with your software installer, or run `sudo apt install ./snowfall-*-linux-amd64.deb`. Snowfall then appears in the applications menu.
+- **`snowfall-*-linux-x86_64.AppImage`** (any distribution): make it executable (`chmod +x`, or Properties → Permissions) and run it. Nothing to install.
+- **`snowfall-*-linux-x64.tar.gz`**: extract it and run `./snowfall`.
+
+See [Linux notes](#linux-notes) for what the desktop needs.
 
 **macOS (11 or newer, Apple Silicon and Intel)**
 
