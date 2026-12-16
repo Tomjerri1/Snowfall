@@ -2536,7 +2536,27 @@ impl Snow {
         }
     }
 
-    fn draw_pile(&self, pixmap: &mut PixmapMut, pile: &Pile) {
+    /// Draws `pile` and returns a rectangle around every pixel it may have touched (its paths' bounds, widened for
+    /// the top stroke and antialiasing), or `None` if it drew nothing.
+    fn draw_pile(&self, pixmap: &mut PixmapMut, pile: &Pile) -> Option<tiny_skia::Rect> {
+        let touched = [
+            &pile.cached_shadow_path,
+            &pile.cached_body_path,
+            &pile.cached_top_path,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|path| path.bounds())
+        .reduce(|a, b| {
+            tiny_skia::Rect::from_ltrb(
+                a.left().min(b.left()),
+                a.top().min(b.top()),
+                a.right().max(b.right()),
+                a.bottom().max(b.bottom()),
+            )
+            .unwrap_or(a)
+        })
+        .and_then(|bounds| bounds.outset(3.0, 3.0));
         if let Some(ref shadow_path) = pile.cached_shadow_path {
             let mut paint = Paint::default();
             paint.set_color(bgra(0.0, 0.0, 0.0, 0.18));
@@ -2572,35 +2592,35 @@ impl Snow {
             };
             pixmap.stroke_path(top_path, &paint, &stroke, Transform::identity(), None);
         }
+        touched
     }
 
+    /// Draws the frame onto `pixmap`, which must be fully transparent: the piles, each window hiding the piles behind
+    /// it, then the flakes.
     pub fn draw(&self, pixmap: &mut PixmapMut, win_rects: &[(isize, tiny_skia::Rect)]) {
+        // Where something has been drawn so far. Everything else is still transparent, so a window only has to clear
+        // what lies under it there: the piles are thin strips, so that is little, even for a maximized window.
+        let mut drawn: Vec<tiny_skia::Rect> = Vec::new();
         for (owner, pile) in &self.piles {
             if is_floor_like(*owner) {
-                self.draw_pile(pixmap, pile);
+                drawn.extend(self.draw_pile(pixmap, pile));
             }
         }
 
+        let clear_paint = Paint {
+            blend_mode: tiny_skia::BlendMode::Clear,
+            anti_alias: false,
+            ..Default::default()
+        };
         for &(hwnd, ref rect) in win_rects.iter().rev() {
-            let clear_paint = Paint {
-                blend_mode: tiny_skia::BlendMode::Clear,
-                anti_alias: false,
-                ..Default::default()
-            };
-            let mut pb = PathBuilder::new();
-            pb.push_rect(*rect);
-            if let Some(path) = pb.finish() {
-                pixmap.fill_path(
-                    &path,
-                    &clear_paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
+            for area in &drawn {
+                if let Some(under) = rect.intersect(area) {
+                    pixmap.fill_rect(under, &clear_paint, Transform::identity(), None);
+                }
             }
 
             if let Some(pile) = self.piles.get(&Some(hwnd)) {
-                self.draw_pile(pixmap, pile);
+                drawn.extend(self.draw_pile(pixmap, pile));
             }
         }
 
@@ -2981,6 +3001,66 @@ mod tests {
             .cloned()
             .fold(0.0f32, f32::max);
         assert!(max_h > 0.0);
+    }
+
+    #[test]
+    fn clearing_only_under_drawn_snow_gives_the_same_frame() {
+        let mut s = Snow::new(800.0, 600.0, 200);
+        let dock = dock_owner(0);
+        let segs = [
+            seg(dock, 0.0, 800.0, 560.0),
+            seg(Some(7), 100.0, 500.0, 300.0),
+            seg(Some(8), 300.0, 700.0, 200.0),
+        ];
+        s.update(0.016, &segs);
+        for pile in s.piles.values_mut() {
+            for (i, h) in pile.heights.iter_mut().enumerate() {
+                *h = 4.0 + (i % 23) as f32;
+            }
+            pile.dirty = true;
+        }
+        s.update(0.016, &segs);
+        // Front first: window 8 covers part of 7, and both reach down over the dock's snow.
+        let rects = [
+            (
+                8,
+                tiny_skia::Rect::from_xywh(300.0, 200.0, 400.0, 380.0).unwrap(),
+            ),
+            (
+                7,
+                tiny_skia::Rect::from_xywh(100.0, 300.0, 400.0, 280.0).unwrap(),
+            ),
+        ];
+        let mut new = tiny_skia::Pixmap::new(800, 600).unwrap();
+        s.draw(&mut new.as_mut(), &rects);
+
+        // As it was: every window clears its whole rectangle.
+        let mut old = tiny_skia::Pixmap::new(800, 600).unwrap();
+        let mut pm = old.as_mut();
+        for (owner, pile) in &s.piles {
+            if is_floor_like(*owner) {
+                s.draw_pile(&mut pm, pile);
+            }
+        }
+        let clear = Paint {
+            blend_mode: tiny_skia::BlendMode::Clear,
+            anti_alias: false,
+            ..Default::default()
+        };
+        for &(hwnd, rect) in rects.iter().rev() {
+            pm.fill_rect(rect, &clear, Transform::identity(), None);
+            if let Some(pile) = s.piles.get(&Some(hwnd)) {
+                s.draw_pile(&mut pm, pile);
+            }
+        }
+        // Flakes on top, the same in both.
+        let mut flakes_only = Snow::new(800.0, 600.0, 0);
+        std::mem::swap(&mut flakes_only.flakes, &mut s.flakes);
+        flakes_only.draw(&mut pm, &[]);
+        std::mem::swap(&mut flakes_only.flakes, &mut s.flakes);
+
+        assert!(new.data().iter().any(|&b| b != 0));
+        assert!(new.data() == old.data(), "the frames differ");
     }
 
     #[test]
