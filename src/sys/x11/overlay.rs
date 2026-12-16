@@ -271,7 +271,20 @@ impl Overlay {
 
     /// Shows the pixel buffer in the window.
     pub fn present(&mut self) {
+        self.present_area(None);
+    }
+
+    /// Shows the pixel buffer; with `area` (left, top, right, bottom) only that part, the rest of the window keeps
+    /// what it showed.
+    pub fn present_area(&mut self, area: Option<(i32, i32, i32, i32)>) {
         if !self.visible {
+            return;
+        }
+        let (w, h) = (i32::from(self.width), i32::from(self.height));
+        let (left, top, right, bottom) = area.map_or((0, 0, w, h), |(l, t, r, b)| {
+            (l.clamp(0, w), t.clamp(0, h), r.clamp(0, w), b.clamp(0, h))
+        });
+        if left >= right || top >= bottom {
             return;
         }
         match &mut self.pixels {
@@ -282,12 +295,12 @@ impl Overlay {
                     self.gc,
                     self.width,
                     self.height,
-                    0,
-                    0,
-                    self.width,
-                    self.height,
-                    0,
-                    0,
+                    left as u16,
+                    top as u16,
+                    (right - left) as u16,
+                    (bottom - top) as u16,
+                    left as i16,
+                    top as i16,
                     32,
                     ImageFormat::Z_PIXMAP.into(),
                     true,
@@ -297,12 +310,13 @@ impl Overlay {
                 self.shm_pending = sent.is_ok();
                 let _ = self.c.conn.flush();
             }
-            Pixels::Heap(buf) => put_image_in_bands(
+            // Whole rows: PutImage takes the rows it sends as they lie in memory.
+            Pixels::Heap(buf) => put_image_rows(
                 &self.c,
                 self.window,
                 self.gc,
                 self.width,
-                self.height,
+                top as usize..bottom as usize,
                 32,
                 buf,
             ),
@@ -321,37 +335,49 @@ pub(super) fn put_image_in_bands(
     depth: u8,
     buf: &[u8],
 ) {
-    {
-        let row_bytes = width as usize * 4;
-        // A PutImage request has a 24-byte header; leave some more slack.
-        let max_bytes = c.conn.maximum_request_bytes().saturating_sub(64);
-        let rows_per_band = (max_bytes / row_bytes).clamp(1, height as usize);
+    put_image_rows(c, window, gc, width, 0..height as usize, depth, buf);
+}
 
-        let mut y = 0usize;
-        while y < height as usize {
-            let rows = rows_per_band.min(height as usize - y);
-            let data = &buf[y * row_bytes..(y + rows) * row_bytes];
-            if c.conn
-                .put_image(
-                    ImageFormat::Z_PIXMAP,
-                    window,
-                    gc,
-                    width,
-                    rows as u16,
-                    0,
-                    y as i16,
-                    0,
-                    depth,
-                    data,
-                )
-                .is_err()
-            {
-                return;
-            }
-            y += rows;
+/// Uploads the rows `rows` of `buf` (4 bytes a pixel, `width` wide) to the same rows of a window of `depth`, in bands
+/// that fit into one X request.
+fn put_image_rows(
+    c: &Conn,
+    window: Window,
+    gc: Gcontext,
+    width: u16,
+    rows: std::ops::Range<usize>,
+    depth: u8,
+    buf: &[u8],
+) {
+    let row_bytes = width as usize * 4;
+    // A PutImage request has a 24-byte header; leave some more slack.
+    let max_bytes = c.conn.maximum_request_bytes().saturating_sub(64);
+    let rows_per_band = (max_bytes / row_bytes).clamp(1, rows.len().max(1));
+
+    let mut y = rows.start;
+    while y < rows.end {
+        let count = rows_per_band.min(rows.end - y);
+        let data = &buf[y * row_bytes..(y + count) * row_bytes];
+        if c.conn
+            .put_image(
+                ImageFormat::Z_PIXMAP,
+                window,
+                gc,
+                width,
+                count as u16,
+                0,
+                y as i16,
+                0,
+                depth,
+                data,
+            )
+            .is_err()
+        {
+            return;
         }
-        let _ = c.conn.flush();
+        y += count;
     }
+    let _ = c.conn.flush();
 }
 
 impl Drop for Overlay {

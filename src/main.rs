@@ -4,6 +4,7 @@
 
 mod app;
 mod config;
+mod dirty;
 mod geometry;
 mod snow;
 // The settings window of Linux and macOS; Windows has its own, drawn with GDI. Tests run it everywhere.
@@ -174,6 +175,8 @@ fn main() {
     let mut last_saved_snapshot = config::snapshot(&state);
     // When a frame was last drawn and presented, and whether the previous loop was a paused one.
     let mut last_drawn = Instant::now();
+    // The tiles each frame changes: only those are cleared and sent.
+    let mut dirty = dirty::DirtyTiles::new(bounds.2 - bounds.0, bounds.3 - bounds.1);
     let mut was_paused = false;
     let mut last_settings_check = Instant::now();
 
@@ -212,6 +215,10 @@ fn main() {
                     (bounds.1 - new_bounds.1) as f32,
                 );
                 snow.resize(w, h, shift);
+                dirty = dirty::DirtyTiles::new(
+                    new_bounds.2 - new_bounds.0,
+                    new_bounds.3 - new_bounds.1,
+                );
                 for (_, rect) in &mut win_rects {
                     *rect = snow::shift_rect(*rect, shift);
                 }
@@ -249,6 +256,8 @@ fn main() {
                 snow.draw(&mut pixmap, &win_rects);
                 backend.present();
                 last_drawn = Instant::now();
+                // Drawn whole, outside the tiles' bookkeeping: the next frame starts from scratch.
+                dirty.mark_everything();
             }
             was_paused = true;
             std::thread::sleep(IDLE_POLL);
@@ -558,7 +567,14 @@ fn main() {
         if !skip_frame {
             last_drawn = Instant::now();
             let mut pixmap = backend.pixmap_mut();
-            pixmap.data_mut().fill(0);
+            // Clear only where this frame draws or the last one drew; the rest is still transparent.
+            dirty.begin_frame();
+            if debug_mode {
+                dirty.mark_everything();
+            }
+            let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+            snow.drawn_areas(pw, ph, |l, t, r, b| dirty.mark(l, t, r, b));
+            dirty.clear(pixmap.data_mut());
 
             let draw_timer = if perf_mode {
                 Some(Instant::now())
@@ -626,7 +642,7 @@ fn main() {
             } else {
                 None
             };
-            backend.present();
+            backend.present_region(dirty.bounds());
             present_duration = present_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
         }
 

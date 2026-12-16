@@ -222,6 +222,20 @@ impl Backend for X11Backend {
         self.overlay.present();
     }
 
+    fn present_region(&mut self, area: Option<(i32, i32, i32, i32)>) {
+        // With the settings window open the whole frame goes, so its cleared area follows it wherever it moves.
+        if self
+            .settings
+            .as_mut()
+            .and_then(|s| s.screen_rect())
+            .is_some()
+        {
+            self.present();
+        } else if area.is_some() {
+            self.overlay.present_area(area);
+        }
+    }
+
     fn pump_events(&mut self) -> bool {
         loop {
             match self.c.conn.poll_for_event() {
