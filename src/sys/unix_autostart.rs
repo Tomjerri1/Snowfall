@@ -5,7 +5,9 @@
 //!   started at login by GNOME, KDE, Xfce, Cinnamon, MATE, LXQt and others.
 //! - macOS: the LaunchAgent `~/Library/LaunchAgents/io.github.tomjerri1.snowfall.plist`, run once at login.
 //!
-//! The file names this executable. The updater replaces the binary at the same path, so it stays valid.
+//! The file names this executable. The updater replaces the binary at the same path, so it stays valid. An AppImage
+//! downloaded by hand usually lands under a new name; started from there, it moves an existing entry over to itself
+//! (`follow_appimage`), so login does not keep starting the old image or nothing at all.
 
 /// Label of the macOS LaunchAgent, and the name of its file.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -62,6 +64,34 @@ fn desktop_entry_enabled(text: &str) -> bool {
         (key == "Hidden" && value.eq_ignore_ascii_case("true"))
             || (key == "X-GNOME-Autostart-enabled" && value.eq_ignore_ascii_case("false"))
     })
+}
+
+/// The text of a switched-on desktop entry with its `Exec` line pointed at `exe`, or `None` when it already
+/// starts `exe`, is switched off, has no `Exec` line, or `exe` cannot be written in one.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn retargeted_entry(text: &str, exe: &str) -> Option<String> {
+    if !desktop_entry_enabled(text) {
+        return None;
+    }
+    let exec = format!("Exec={}", exec_argument(exe)?);
+    let mut found = false;
+    let mut changed = false;
+    let mut out = String::with_capacity(text.len() + exec.len());
+    for line in text.lines() {
+        let is_exec = !found
+            && line
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "Exec");
+        if is_exec {
+            found = true;
+            changed = line != exec;
+            out.push_str(&exec);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    (found && changed).then_some(out)
 }
 
 /// `text` with the five XML special characters escaped.
@@ -180,8 +210,35 @@ mod files {
             && std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).is_ok()
             && std::fs::rename(&tmp, &path).is_ok()
     }
+
+    /// Run from an AppImage, points a switched-on autostart entry at this image if it names another file. Leaves
+    /// alone an entry that is off, and every other way of running (a cargo build must not take the entry over).
+    #[cfg(not(target_os = "macos"))]
+    pub fn follow_appimage() {
+        let Some(image) = std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+        else {
+            return;
+        };
+        let (Some((path, _)), Some(image)) = (entry(), image.to_str()) else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        if let Some(text) = super::retargeted_entry(&text, image) {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = path.with_extension("tmp");
+            let _ = std::fs::write(&tmp, text).is_ok()
+                && std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).is_ok()
+                && std::fs::rename(&tmp, &path).is_ok();
+        }
+    }
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub use files::follow_appimage;
 #[cfg(unix)]
 pub use files::{is_enabled, set_enabled};
 
@@ -220,6 +277,23 @@ mod tests {
         ));
         assert!(!desktop_entry_enabled("[Desktop Entry]\nHidden\t=\ttrue\n"));
         assert!(desktop_entry_enabled("[Desktop Entry]\nHidden=false\n"));
+    }
+
+    #[test]
+    fn a_new_appimage_takes_over_the_entry() {
+        let old = desktop_entry("/home/me/Snowfall-0.1.6.AppImage").unwrap();
+        let new = retargeted_entry(&old, "/home/me/Snowfall-0.1.7.AppImage").unwrap();
+        assert!(new.contains("\nExec=\"/home/me/Snowfall-0.1.7.AppImage\"\n"));
+        assert!(!new.contains("0.1.6"));
+        assert!(new.contains("\nName=Snowfall\n"));
+        // Already pointing here, switched off, or with no Exec line: nothing to write.
+        assert!(retargeted_entry(&new, "/home/me/Snowfall-0.1.7.AppImage").is_none());
+        assert!(
+            retargeted_entry(&format!("{old}Hidden=true\n"), "/home/me/new.AppImage").is_none()
+        );
+        assert!(
+            retargeted_entry("[Desktop Entry]\nName=Snowfall\n", "/home/me/new.AppImage").is_none()
+        );
     }
 
     #[test]

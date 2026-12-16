@@ -145,6 +145,8 @@ impl X11Backend {
 
 impl Backend for X11Backend {
     fn start(state: Arc<AppState>) -> Self {
+        // A newly downloaded AppImage keeps login starting it, not the image it replaced.
+        crate::sys::unix_autostart::follow_appimage();
         let c = Conn::connect().unwrap_or_else(|e| fatal(e));
         let overlay = Overlay::new(c.clone()).unwrap_or_else(|e| fatal(e));
         let tracker = Tracker::new(c.clone(), overlay.window()).unwrap_or_else(|e| fatal(e));
