@@ -1,38 +1,4 @@
-//! Pieces shared by the tray menus of the Unix backends: setting presets and the icon.
-// The presets are only used by the macOS menu until it gets the settings window too.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
-
-/// `(label, value)` presets for a setting. The one closest to the current value is shown as selected.
-pub type Presets = &'static [(&'static str, usize)];
-
-/// Falling flakes (`AppState::target_flakes`).
-pub const INTENSITY: Presets = &[
-    ("Light", 150),
-    ("Normal", 400),
-    ("Medium", 800),
-    ("Heavy", 1500),
-    ("Blizzard", 3000),
-];
-/// Flake opacity in percent (`AppState::opacity`).
-pub const OPACITY: Presets = &[("25%", 25), ("50%", 50), ("75%", 75), ("100%", 100)];
-/// Fall speed and wind in percent (`AppState::strength`).
-pub const STRENGTH: Presets = &[("50%", 50), ("100%", 100), ("150%", 150), ("200%", 200)];
-/// Frames per second (`AppState::target_fps`).
-pub const FPS: Presets = &[
-    ("20", 20),
-    ("30", 30),
-    ("60", 60),
-    ("Auto", crate::app::FPS_AUTO),
-];
-
-/// Index of the preset whose value is closest to `current`.
-pub fn nearest(presets: Presets, current: usize) -> usize {
-    presets
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, (_, value))| value.abs_diff(current))
-        .map_or(0, |(index, _)| index)
-}
+//! The tray icon shared by the Unix backends: a white snowflake on a blue disc.
 
 /// A white snowflake on a blue disc as straight (not premultiplied) RGBA, `size * size * 4` bytes.
 pub fn snowflake_rgba(size: u32) -> Vec<u8> {
@@ -90,16 +56,6 @@ pub fn snowflake_rgba(size: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn nearest_picks_closest_preset() {
-        assert_eq!(nearest(INTENSITY, 400), 1);
-        assert_eq!(nearest(INTENSITY, 500), 1);
-        assert_eq!(nearest(INTENSITY, 700), 2);
-        assert_eq!(nearest(INTENSITY, 100_000), INTENSITY.len() - 1);
-        assert_eq!(nearest(FPS, 45), 1);
-        assert_eq!(nearest(FPS, crate::app::FPS_AUTO), FPS.len() - 1);
-    }
 
     #[test]
     fn icon_has_the_requested_size_and_is_not_blank() {

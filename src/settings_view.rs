@@ -316,7 +316,7 @@ impl SettingsView {
     }
 
     /// Whether the tiles' snowfall is running, so the window should be redrawn about 15 times a second.
-    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn animating(state: &AppState) -> bool {
         state.acc_windows.load(Ordering::Relaxed)
             || state.acc_dock.load(Ordering::Relaxed)
@@ -748,7 +748,7 @@ fn click(state: &Arc<AppState>, actions: &Actions, x: i32, y: i32) -> bool {
 
 /// `pixmap`'s premultiplied RGBA as BGRA bytes, the order the X server and Core Graphics take on little-endian
 /// machines. The window is opaque, so the alpha stays 255.
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn to_bgra(pixmap: Pixmap) -> Vec<u8> {
     let mut pixels = pixmap.take();
     for px in pixels.as_chunks_mut::<4>().0 {

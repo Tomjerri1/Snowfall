@@ -16,7 +16,7 @@ pub struct AppState {
     pub target_fps: AtomicUsize,
     pub clear_requested: AtomicBool,
     /// Set by the Linux and macOS tray to open or close the settings window, which the frame loop's thread owns.
-    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(windows, allow(dead_code))]
     pub settings_toggle: AtomicBool,
     pub quit: AtomicBool,
     pub opacity: AtomicUsize,

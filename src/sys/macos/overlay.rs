@@ -122,6 +122,23 @@ impl Overlay {
         true
     }
 
+    /// Makes (left, top, right, bottom), in Quartz coordinates, fully transparent in the current frame: the settings
+    /// window lies below the overlay, and no snow is drawn over it.
+    pub fn clear_rect(&mut self, (left, top, right, bottom): (i32, i32, i32, i32)) {
+        let (ox, oy) = self.origin;
+        let l = (left - ox).clamp(0, self.width) as usize;
+        let r = (right - ox).clamp(0, self.width) as usize;
+        let t = (top - oy).clamp(0, self.height) as usize;
+        let b = (bottom - oy).clamp(0, self.height) as usize;
+        if l >= r || t >= b {
+            return;
+        }
+        let stride = self.width as usize * 4;
+        for row in t..b {
+            self.buf[row * stride + l * 4..row * stride + r * 4].fill(0);
+        }
+    }
+
     /// Virtual screen as (left, top, right, bottom) in Quartz coordinates.
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
         (
