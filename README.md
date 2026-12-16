@@ -80,7 +80,7 @@ Settings are saved automatically and restored on the next start (Pause and Stop 
 
 ## macOS notes
 
-- Snowfall is not notarized (that needs a paid Apple developer account), so Gatekeeper blocks the first launch after a browser download. For the app: right-click **Snowfall** in Applications → **Open** → **Open**, or allow it in **System Settings → Privacy & Security → Open Anyway**. For the bare program, remove the quarantine flag once:
+- Snowfall is not notarized (that needs a paid Apple developer account), so Gatekeeper blocks the first launch after a browser download. For the app: try to open it once, then allow it in **System Settings → Privacy & Security → Open Anyway**. On macOS 14 and older, right-click **Snowfall** in Applications → **Open** → **Open** also works. For the bare program, remove the quarantine flag once:
 
       xattr -d com.apple.quarantine ./snowfall
 - No permissions are needed: Snowfall reads only window positions, never titles or screen contents.
