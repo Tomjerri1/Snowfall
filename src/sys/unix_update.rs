@@ -195,15 +195,19 @@ fn update(tag: &str) -> Result<Outcome, String> {
             // Kept for the installer, which reads it after this returns; the system cleans its temporary folder.
             let package = private_folder()?.join(&name);
             std::fs::write(&package, &data).map_err(|e| e.to_string())?;
+            // xdg-open hands the file to the desktop's handler and returns; its status says whether it could.
             let opened = Command::new("xdg-open")
                 .arg(&package)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn();
-            opened
-                .map(|_| Outcome::InstallerOpened)
-                .map_err(|e| e.to_string())
+                .status()
+                .map_err(|e| e.to_string())?;
+            if opened.success() {
+                Ok(Outcome::InstallerOpened)
+            } else {
+                Err(format!("xdg-open failed: {opened}"))
+            }
         }
     }
 }
