@@ -722,17 +722,28 @@ fn main() {
             let effective_fps = if boost { 60 } else { target_fps };
             let target_frame_duration = Duration::from_secs_f64(1.0 / effective_fps as f64);
             let min_frame_duration = Duration::from_secs_f64(1.0 / 60.0);
-            let frame_time = now.elapsed();
 
             if boost {
-                if !backend.wait_vsync() {
-                    if frame_time < target_frame_duration {
-                        std::thread::sleep(target_frame_duration - frame_time);
-                    }
-                } else if frame_time < min_frame_duration {
-                    std::thread::sleep(min_frame_duration - frame_time);
+                let synced = backend.wait_vsync();
+                // Measured after the wait, which blocks until the refresh: the frame may already be long enough.
+                let frame_time = now.elapsed();
+                let limit = if synced {
+                    min_frame_duration
+                } else {
+                    target_frame_duration
+                };
+                // Right after a refresh at 60 Hz the frame is a hair short of 1/60 s. Sleeping that hair rounds up to
+                // a whole millisecond and misses the next refresh, so a frame that close to the limit is not held back.
+                let slack = if synced {
+                    Duration::from_millis(2)
+                } else {
+                    Duration::ZERO
+                };
+                if frame_time + slack < limit {
+                    std::thread::sleep(limit - frame_time);
                 }
             } else {
+                let frame_time = now.elapsed();
                 if frame_time < target_frame_duration {
                     std::thread::sleep(target_frame_duration - frame_time);
                 }
