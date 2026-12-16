@@ -575,6 +575,8 @@ pub struct Snow {
     /// False once the snowfall is stopped: flakes already in the air finish falling, no new ones appear, and
     /// the snow that has landed stays. See `set_snowing`.
     snowing: bool,
+    /// Set by `update`, see `is_still`.
+    still: bool,
 }
 
 impl Snow {
@@ -659,6 +661,7 @@ impl Snow {
             dragged: None,
             cursor: None,
             corner_radius: CORNER_RADIUS,
+            still: false,
         }
     }
 
@@ -1694,6 +1697,8 @@ impl Snow {
     }
 
     pub fn update(&mut self, dt: f32, segments: &[Segment]) {
+        // A flake removed in this update still has to be drawn away, so the update that empties the sky is not still.
+        let had_flakes = !self.flakes.is_empty();
         let mut rng = rand::thread_rng();
         self.wind_time += dt;
         let height_limit = self.height_limit;
@@ -2352,11 +2357,26 @@ impl Snow {
             self.spawn_curtain(edge_x, y, outward, amount);
         }
 
+        // Nothing to show changed: no flake in the air, no pile reshaped, no sweep or hop going on.
+        self.still = !had_flakes
+            && self.flakes.is_empty()
+            && !self.clearing
+            && !self.clear_hold
+            && self
+                .piles
+                .values()
+                .all(|pile| !pile.dirty && pile.launch <= 0.0);
+
         for (owner, pile) in &mut self.piles {
             pile.update_cache(*owner, &self.owner_data);
         }
 
         self.step_hops(dt);
+    }
+
+    /// Whether the last `update` changed nothing that is drawn: the previous frame still shows the snow as it is.
+    pub fn is_still(&self) -> bool {
+        self.still
     }
 
     /// The cursor is not at the snow (it holds a dragged window): nothing is held up by it until it brushes again.
@@ -3217,6 +3237,41 @@ mod tests {
         }
         s.start_clear();
         assert!(s.is_clearing());
+    }
+
+    #[test]
+    fn the_snow_is_still_once_a_stopped_snowfall_has_landed() {
+        let mut s = Snow::new(800.0, 600.0, 300);
+        let segs = [seg(dock_owner(0), 0.0, 800.0, 560.0)];
+        for _ in 0..60 {
+            s.update(0.05, &segs);
+        }
+        // Snowing: flakes are always in the air.
+        assert!(!s.is_still());
+        s.set_snowing(false);
+        let mut seconds = 0.0;
+        while !s.flakes.is_empty() && seconds < 60.0 {
+            s.update(0.05, &segs);
+            seconds += 0.05;
+            // The update that takes the last flake away must still be drawn.
+            if s.flakes.is_empty() {
+                assert!(!s.is_still(), "the last flake's removal would not be drawn");
+            }
+        }
+        assert!(s.flakes.is_empty(), "flakes left after a minute");
+        s.update(0.05, &segs);
+        assert!(s.is_still());
+        // And it stays so: nothing changes by itself.
+        for _ in 0..40 {
+            s.update(0.05, &segs);
+            assert!(s.is_still());
+        }
+        // Snowing again wakes it.
+        s.set_snowing(true);
+        for _ in 0..5 {
+            s.update(0.05, &segs);
+        }
+        assert!(!s.is_still());
     }
 
     #[test]

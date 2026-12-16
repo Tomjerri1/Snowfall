@@ -29,6 +29,11 @@ const DRAG_CURSOR_STILL: f32 = 30.0;
 const DRAG_STOP_FADE: f32 = 0.004;
 /// How often the display refresh rate is re-read in the "Auto" frame-rate mode.
 const REFRESH_RATE_RECHECK: Duration = Duration::from_secs(2);
+/// While nothing moves (paused, or stopped with all the snow landed, and the cursor and windows still), frames are
+/// not drawn; the loop only looks this often for something that does move, so it resumes without a visible delay.
+const IDLE_POLL: Duration = Duration::from_millis(33);
+/// A still frame is drawn again this often anyway: the overlay keeps snow off the settings window, which may move.
+const IDLE_REDRAW: Duration = Duration::from_millis(250);
 
 /// Builds the landing segments and shifts them into overlay-local coordinates.
 fn build_local_segments(
@@ -160,11 +165,16 @@ fn main() {
     let mut was_dragging = false;
 
     let mut win_rects: Vec<(isize, tiny_skia::Rect)> = Vec::new();
+    // The previous frame's, to tell whether the windows moved.
+    let mut previous_rects: Vec<(isize, tiny_skia::Rect)> = Vec::new();
     let mut refresh_hz = backend.refresh_rate();
     let mut refresh_checked = Instant::now();
     let mut bounds_checked = Instant::now();
 
     let mut last_saved_snapshot = config::snapshot(&state);
+    // When a frame was last drawn and presented, and whether the previous loop was a paused one.
+    let mut last_drawn = Instant::now();
+    let mut was_paused = false;
     let mut last_settings_check = Instant::now();
 
     loop {
@@ -232,15 +242,21 @@ fn main() {
 
         // "Clear snow" still runs while paused: the simulation keeps going until the sweep is over.
         if state.paused.load(Ordering::Relaxed) && !snow.is_clearing() {
-            std::thread::sleep(Duration::from_millis(150));
+            // A paused frame does not change: it is drawn when the pause starts and now and then after that.
+            if last_drawn.elapsed() >= IDLE_REDRAW || !was_paused {
+                let mut pixmap = backend.pixmap_mut();
+                pixmap.data_mut().fill(0);
+                snow.draw(&mut pixmap, &win_rects);
+                backend.present();
+                last_drawn = Instant::now();
+            }
+            was_paused = true;
+            std::thread::sleep(IDLE_POLL);
             last_time = Instant::now();
             prev_cursor_pos = None;
-            let mut pixmap = backend.pixmap_mut();
-            pixmap.data_mut().fill(0);
-            snow.draw(&mut pixmap, &win_rects);
-            backend.present();
             continue;
         }
+        was_paused = false;
 
         for hwnd in backend.take_minimized() {
             snow.release_owner(hwnd);
@@ -255,6 +271,7 @@ fn main() {
         let (pt_x, pt_y) = backend.cursor_pos();
         let cx = pt_x as f32 - origin_x as f32;
         let cy = pt_y as f32 - origin_y as f32;
+        let cursor_moved = prev_cursor_pos != Some((cx, cy));
 
         let mut cvx = 0.0;
         let mut cvy = 0.0;
@@ -423,8 +440,11 @@ fn main() {
         // reach the screen in the same frame. Measured on Windows (Desktop Duplication captures) and on Linux (window
         // position at each present while dragging); a 25 ms lead made the snow run about 20 ms ahead at steady speed
         // and trail behind on turns and stops.
+        // Whether the windows changed in a way that shows: re-reading them (every second, or after any window event)
+        // often finds them just as they were.
+        let mut scene_changed = false;
         if segments_rebuilt || flags_changed || is_dragging {
-            cached_segments = build_local_segments(
+            let segments = build_local_segments(
                 &cached_windows,
                 &backend.monitors(),
                 bounds,
@@ -434,8 +454,11 @@ fn main() {
                     ground: acc_ground,
                 },
             );
+            scene_changed = segments != cached_segments;
+            cached_segments = segments;
         }
 
+        std::mem::swap(&mut win_rects, &mut previous_rects);
         win_rects.clear();
         win_rects.extend(cached_windows.iter().filter_map(|win| {
             let rx = win.rect.left - origin_x;
@@ -445,6 +468,7 @@ fn main() {
             tiny_skia::Rect::from_xywh(rx as f32, ry as f32, rw as f32, rh as f32)
                 .map(|rect| (win.hwnd, rect))
         }));
+        scene_changed |= win_rects != previous_rects;
 
         let (steps, start_x, start_y) = if let Some(prev_pos) = prev_cursor_pos {
             let dx = cx - prev_pos.0;
@@ -509,9 +533,6 @@ fn main() {
             brushlog_last_print = Instant::now();
         }
 
-        let mut pixmap = backend.pixmap_mut();
-        pixmap.data_mut().fill(0);
-
         let update_timer = if perf_mode {
             Some(Instant::now())
         } else {
@@ -523,32 +544,70 @@ fn main() {
         snow.update(dt.min(0.1), &cached_segments);
         let update_duration = update_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
 
-        let draw_timer = if perf_mode {
-            Some(Instant::now())
-        } else {
-            None
-        };
-        snow.draw(&mut pixmap, &win_rects);
-        let draw_duration = draw_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
+        // Nothing moves: the frame on screen is still right, so it is neither drawn nor presented (now and then it is,
+        // see `IDLE_REDRAW`). Any movement draws the next frame at once.
+        let idle = snow.is_still()
+            && !is_dragging
+            && !scene_changed
+            && !flags_changed
+            && !cursor_moved
+            && !debug_mode;
+        let skip_frame = idle && last_drawn.elapsed() < IDLE_REDRAW;
+        let mut draw_duration = 0.0;
+        let mut present_duration = 0.0;
+        if !skip_frame {
+            last_drawn = Instant::now();
+            let mut pixmap = backend.pixmap_mut();
+            pixmap.data_mut().fill(0);
 
-        if debug_mode {
-            for win in &cached_windows {
-                let rx = win.rect.left - origin_x;
-                let ry = win.rect.top - origin_y;
-                let rw = win.rect.right - win.rect.left;
-                let rh = win.rect.bottom - win.rect.top;
+            let draw_timer = if perf_mode {
+                Some(Instant::now())
+            } else {
+                None
+            };
+            snow.draw(&mut pixmap, &win_rects);
+            draw_duration = draw_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
 
-                if let Some(rect) =
-                    tiny_skia::Rect::from_xywh(rx as f32, ry as f32, rw as f32, rh as f32)
-                {
+            if debug_mode {
+                for win in &cached_windows {
+                    let rx = win.rect.left - origin_x;
+                    let ry = win.rect.top - origin_y;
+                    let rw = win.rect.right - win.rect.left;
+                    let rh = win.rect.bottom - win.rect.top;
+
+                    if let Some(rect) =
+                        tiny_skia::Rect::from_xywh(rx as f32, ry as f32, rw as f32, rh as f32)
+                    {
+                        let mut pb = tiny_skia::PathBuilder::new();
+                        pb.push_rect(rect);
+                        if let Some(path) = pb.finish() {
+                            let mut paint = tiny_skia::Paint::default();
+                            let color = bgra(1.0, 0.0, 0.0, 1.0);
+                            paint.set_color(color);
+                            let stroke = tiny_skia::Stroke {
+                                width: 2.0,
+                                ..Default::default()
+                            };
+                            pixmap.stroke_path(
+                                &path,
+                                &paint,
+                                &stroke,
+                                tiny_skia::Transform::identity(),
+                                None,
+                            );
+                        }
+                    }
+                }
+
+                for seg in &cached_segments {
                     let mut pb = tiny_skia::PathBuilder::new();
-                    pb.push_rect(rect);
+                    pb.move_to(seg.x1, seg.y);
+                    pb.line_to(seg.x2, seg.y);
                     if let Some(path) = pb.finish() {
                         let mut paint = tiny_skia::Paint::default();
-                        let color = bgra(1.0, 0.0, 0.0, 1.0);
-                        paint.set_color(color);
+                        paint.set_color(bgra(0.0, 1.0, 0.0, 1.0));
                         let stroke = tiny_skia::Stroke {
-                            width: 2.0,
+                            width: 3.0,
                             ..Default::default()
                         };
                         pixmap.stroke_path(
@@ -562,35 +621,14 @@ fn main() {
                 }
             }
 
-            for seg in &cached_segments {
-                let mut pb = tiny_skia::PathBuilder::new();
-                pb.move_to(seg.x1, seg.y);
-                pb.line_to(seg.x2, seg.y);
-                if let Some(path) = pb.finish() {
-                    let mut paint = tiny_skia::Paint::default();
-                    paint.set_color(bgra(0.0, 1.0, 0.0, 1.0));
-                    let stroke = tiny_skia::Stroke {
-                        width: 3.0,
-                        ..Default::default()
-                    };
-                    pixmap.stroke_path(
-                        &path,
-                        &paint,
-                        &stroke,
-                        tiny_skia::Transform::identity(),
-                        None,
-                    );
-                }
-            }
+            let present_timer = if perf_mode {
+                Some(Instant::now())
+            } else {
+                None
+            };
+            backend.present();
+            present_duration = present_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
         }
-
-        let present_timer = if perf_mode {
-            Some(Instant::now())
-        } else {
-            None
-        };
-        backend.present();
-        let present_duration = present_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
 
         let frame_duration = frame_start.elapsed().as_secs_f32();
 
@@ -645,7 +683,9 @@ fn main() {
             refresh_checked = Instant::now();
         }
 
-        if is_dragging || follow_display {
+        if idle {
+            std::thread::sleep(IDLE_POLL);
+        } else if is_dragging || follow_display {
             // One frame per display refresh. A manual frame rate still renders drags smoothly, capped at 144 fps.
             let synced = backend.wait_vsync();
             let max_fps = if follow_display { refresh_hz } else { 144 };
