@@ -1,27 +1,27 @@
 //! Settings UI module for snowfall configuration window.
 
-use crate::app::{AppState, FPS_AUTO, FPS_CHOICES};
+use crate::app::{AppState, FPS_CHOICES};
 use crate::tile_icons::{animation_time, icon_pixmap, TileKind};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
-    GetMonitorInfoW, GetWorldTransform, InvalidateRect, MonitorFromPoint, MonitorFromRect,
-    RoundRect, SelectObject, SetBkMode, SetDIBitsToDevice, SetGraphicsMode, SetTextColor,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
+    MonitorFromRect, SelectObject, SetBkMode, SetDIBitsToDevice, SetGraphicsMode, SetTextColor,
     SetWorldTransform, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
     DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT,
     DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, GM_ADVANCED, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
-    XFORM,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, TRANSPARENT, XFORM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect,
     IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, RegisterClassW, SetForegroundWindow,
@@ -36,36 +36,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// HWND of the settings window, 0 until it is created.
 static SETTINGS_HWND: AtomicUsize = AtomicUsize::new(0);
 
-const MARGIN_X: i32 = 20;
-const TRACK_WIDTH: i32 = 300;
-const SLIDER1_TOP: i32 = 15;
-const SLIDER2_TOP: i32 = 80;
-const SLIDER3_TOP: i32 = 145;
-const ROW_HEIGHT: i32 = 55;
-const TRACK_HEIGHT: i32 = 6;
-const THUMB_SIZE: i32 = 16;
-/// How far from the track's ends, and from the thumb's centre, a press still takes the slider: the thumb sticks out
-/// half its size past the track at either end.
-const GRAB: i32 = THUMB_SIZE / 2 + 4;
+use crate::ui_skin::{
+    self, fps_segment, tile_label, Box4, Hot, Rgb, ACC_HEADER_TOP, BUTTON_TEXT, CLIENT_HEIGHT,
+    CLIENT_WIDTH, FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, ROW_HEIGHT, SLIDER_TOPS,
+    SWITCH_ROW_HEIGHT, SWITCH_TOPS, TEXT, TILES_TOP, TILE_GAP, TILE_HEIGHT, TILE_WIDTH,
+    TRACK_WIDTH, UPDATE_TOP, VALUE_TEXT,
+};
 
-const ACC_HEADER_TOP: i32 = 210;
-const TILES_TOP: i32 = 235;
-const TILE_WIDTH: i32 = 90;
-const TILE_HEIGHT: i32 = 66;
-const TILE_GAP: i32 = 15;
-
-const SWITCH1_TOP: i32 = 315;
-const SWITCH2_TOP: i32 = 360;
-const SWITCH3_TOP: i32 = 405;
-const SWITCH_ROW_HEIGHT: i32 = 35;
-const SWITCH_WIDTH: i32 = 44;
-const SWITCH_HEIGHT: i32 = 22;
-
-const FPS_TOP: i32 = 455;
-const BUTTON_TOP: i32 = 510;
-const UPDATE_TOP: i32 = 560;
-const CLIENT_WIDTH: i32 = 340;
-const CLIENT_HEIGHT: i32 = 615;
+const SLIDER1_TOP: i32 = SLIDER_TOPS[0];
+const SLIDER2_TOP: i32 = SLIDER_TOPS[1];
+const SLIDER3_TOP: i32 = SLIDER_TOPS[2];
+const SWITCH1_TOP: i32 = SWITCH_TOPS[0];
+const SWITCH2_TOP: i32 = SWITCH_TOPS[1];
+const SWITCH3_TOP: i32 = SWITCH_TOPS[2];
+/// The mouse left the window, after `TrackMouseEvent` asked (in the Controls feature of the `windows` crate).
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 #[derive(Clone, Copy, PartialEq)]
 enum SliderKind {
@@ -76,6 +61,11 @@ enum SliderKind {
 
 struct SettingsData {
     state: Arc<AppState>,
+    /// The control under the mouse, whether the button is down on it, and whether Windows was asked to say when
+    /// the mouse leaves.
+    hot: Hot,
+    pressed: bool,
+    tracking: bool,
     /// The slider being dragged, and how far the thumb's centre was from the mouse when it was grabbed.
     dragging: Option<(SliderKind, i32)>,
 }
@@ -309,6 +299,9 @@ pub fn create_hidden(state: &Arc<AppState>) {
         let settings_data = Box::new(SettingsData {
             state: state.clone(),
             dragging: None,
+            hot: Hot::None,
+            pressed: false,
+            tracking: false,
         });
         let data_ptr = Box::into_raw(settings_data) as isize;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, data_ptr);
@@ -320,6 +313,14 @@ pub fn create_hidden(state: &Arc<AppState>) {
             DWMWINDOWATTRIBUTE(20),
             &dark as *const i32 as *const std::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
+        );
+        // Windows 11: the title bar in the background's colour (DWMWA_CAPTION_COLOR); older versions ignore it.
+        let caption = colorref(ui_skin::TITLE_BAR);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(35),
+            &caption as *const COLORREF as *const std::ffi::c_void,
+            std::mem::size_of::<COLORREF>() as u32,
         );
 
         place_window(hwnd);
@@ -385,53 +386,34 @@ unsafe extern "system" fn settings_wnd_proc(
             let hbmp = CreateCompatibleBitmap(hdc, cx, cy);
             let old_bmp = SelectObject(mem_dc, HGDIOBJ(hbmp.0));
 
-            // Background RGB(32,33,36) -> BGR: 0x00242120
-            let bg_brush = CreateSolidBrush(COLORREF(0x00242120));
-            FillRect(
-                mem_dc,
-                &RECT {
-                    left: 0,
-                    top: 0,
-                    right: cx,
-                    bottom: cy,
-                },
-                bg_brush,
-            );
-            let _ = DeleteObject(HGDIOBJ(bg_brush.0));
-
-            // Draw the 100% layout scaled to the window's DPI: shapes, pens and fonts all follow the transform. It
-            // also moves the drawn area to the buffer's origin.
-            SetGraphicsMode(mem_dc, GM_ADVANCED);
-            let _ = SetWorldTransform(
-                mem_dc,
-                &XFORM {
-                    eM11: scale,
-                    eM22: scale,
-                    eDx: -area.left as f32,
-                    eDy: -area.top as f32,
-                    ..IDENTITY
-                },
-            );
-
             if ptr != 0 {
                 let data = &*(ptr as *const SettingsData);
-                if tiles_only {
-                    // Made once and kept: creating a font each frame costs more than drawing the tiles.
-                    static TILE_FONT: AtomicUsize = AtomicUsize::new(0);
-                    if TILE_FONT.load(Ordering::Relaxed) == 0 {
-                        TILE_FONT.store(normal_font().0 as usize, Ordering::Relaxed);
-                    }
-                    let font = HGDIOBJ(TILE_FONT.load(Ordering::Relaxed) as *mut std::ffi::c_void);
-                    let old_font = SelectObject(mem_dc, font);
-                    let _ = SetBkMode(mem_dc, TRANSPARENT);
-                    draw_tiles(mem_dc, &data.state, font);
-                    SelectObject(mem_dc, old_font);
-                } else {
-                    draw_content(mem_dc, &data.state);
+                // The switches are not drawn for the tiles' animation: no need to read the registry 15 times a
+                // second.
+                let autostart = !tiles_only && super::autostart::is_enabled();
+                let look = ui_skin::look(&data.state, autostart, data.hot, data.pressed);
+                // The glass, the controls and the icons with tiny-skia, then the text on top with GDI (ClearType).
+                let transform = tiny_skia::Transform::from_scale(scale, scale)
+                    .post_translate(-area.left as f32, -area.top as f32);
+                if let Some(pixmap) = skin_pixmap(cx, cy, transform, &look, tiles_only, scale) {
+                    blit_pixmap(mem_dc, pixmap);
                 }
+                // The 100% layout scaled to the window's DPI: the text's boxes and fonts follow the transform. It
+                // also moves the drawn area to the buffer's origin.
+                SetGraphicsMode(mem_dc, GM_ADVANCED);
+                let _ = SetWorldTransform(
+                    mem_dc,
+                    &XFORM {
+                        eM11: scale,
+                        eM22: scale,
+                        eDx: -area.left as f32,
+                        eDy: -area.top as f32,
+                        ..IDENTITY
+                    },
+                );
+                draw_texts(mem_dc, &data.state, &look, tiles_only);
+                let _ = SetWorldTransform(mem_dc, &IDENTITY);
             }
-            // BitBlt reads the source in its logical units: copy the pixels one to one, untransformed.
-            let _ = SetWorldTransform(mem_dc, &IDENTITY);
 
             let _ = BitBlt(
                 hdc,
@@ -457,6 +439,8 @@ unsafe extern "system" fn settings_wnd_proc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
+                data.hot = ui_skin::hot_at(x, y);
+                data.pressed = true;
                 if let Some(slider) = hit_test_slider(x, y) {
                     // Grabbed by the thumb, the value moves with the mouse from where it is; pressed elsewhere on
                     // the track, it jumps there.
@@ -468,7 +452,8 @@ unsafe extern "system" fn settings_wnd_proc(
                         update_slider_from_mouse(data, slider, x);
                     }
                     let _ = InvalidateRect(hwnd, None, false);
-                } else if handle_click(&data.state, x, y) {
+                } else {
+                    handle_click(&data.state, x, y);
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }
@@ -478,9 +463,38 @@ unsafe extern "system" fn settings_wnd_proc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
+                let (x, y) = layout_point(hwnd, lparam);
                 if let Some((slider, offset)) = data.dragging {
-                    let (x, _) = layout_point(hwnd, lparam);
                     update_slider_from_mouse(data, slider, x + offset);
+                    let _ = InvalidateRect(hwnd, None, false);
+                } else {
+                    // Light what the mouse is over, and have Windows say when it leaves the window.
+                    if !data.tracking {
+                        let mut track = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        data.tracking = TrackMouseEvent(&mut track).is_ok();
+                    }
+                    let hot = ui_skin::hot_at(x, y);
+                    if hot != data.hot {
+                        data.hot = hot;
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if ptr != 0 {
+                let data = &mut *(ptr as *mut SettingsData);
+                data.tracking = false;
+                if data.dragging.is_none() && data.hot != Hot::None {
+                    data.hot = Hot::None;
+                    data.pressed = false;
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }
@@ -502,6 +516,10 @@ unsafe extern "system" fn settings_wnd_proc(
                     data.dragging = None;
                     let _ = ReleaseCapture();
                 }
+                let (x, y) = layout_point(hwnd, lparam);
+                data.pressed = false;
+                data.hot = ui_skin::hot_at(x, y);
+                let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
         }
@@ -567,51 +585,34 @@ unsafe extern "system" fn settings_wnd_proc(
 }
 
 // Button rect helpers
-fn fps_btn_rect(fps: usize) -> RECT {
-    let idx = FPS_CHOICES.iter().position(|&f| f == fps).unwrap_or(1) as i32;
-    let x = 120 + (idx * 52);
+fn to_rect((left, top, right, bottom): Box4) -> RECT {
     RECT {
-        left: x,
-        top: FPS_TOP,
-        right: x + 48,
-        bottom: FPS_TOP + 40,
+        left,
+        top,
+        right,
+        bottom,
     }
+}
+
+fn fps_btn_rect(fps: usize) -> RECT {
+    let index = FPS_CHOICES.iter().position(|&f| f == fps).unwrap_or(1);
+    to_rect(fps_segment(index))
 }
 
 fn pause_btn_rect() -> RECT {
-    RECT {
-        left: 20,
-        top: BUTTON_TOP,
-        right: 113,
-        bottom: BUTTON_TOP + 40,
-    }
+    to_rect(ui_skin::PAUSE_BUTTON)
 }
 
 fn stop_btn_rect() -> RECT {
-    RECT {
-        left: 123,
-        top: BUTTON_TOP,
-        right: 217,
-        bottom: BUTTON_TOP + 40,
-    }
+    to_rect(ui_skin::STOP_BUTTON)
 }
 
 fn clear_btn_rect() -> RECT {
-    RECT {
-        left: 227,
-        top: BUTTON_TOP,
-        right: 320,
-        bottom: BUTTON_TOP + 40,
-    }
+    to_rect(ui_skin::CLEAR_BUTTON)
 }
 
 fn update_btn_rect() -> RECT {
-    RECT {
-        left: 180,
-        top: UPDATE_TOP,
-        right: 320,
-        bottom: UPDATE_TOP + 34,
-    }
+    to_rect(ui_skin::UPDATE_BUTTON)
 }
 
 fn hit_test_slider(x: i32, y: i32) -> Option<SliderKind> {
@@ -674,146 +675,57 @@ unsafe fn draw_text_str(
     let _ = DrawTextW(hdc, &mut utf16, rc, format);
 }
 
-unsafe fn draw_slider(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    title: &str,
-    value_str: &str,
-    row_top: i32,
-    min_val: f32,
-    max_val: f32,
-    current_val: f32,
-) {
-    let track_left = MARGIN_X;
-    let track_right = MARGIN_X + TRACK_WIDTH;
-    let track_y = row_top + 32;
-
-    // 1. Label above (title left, value right)
-    let mut title_rc = RECT {
-        left: MARGIN_X,
-        top: row_top + 5,
-        right: MARGIN_X + 150,
-        bottom: row_top + 25,
-    };
-    let _ = SetTextColor(hdc, COLORREF(0x00DEDEDE));
-    draw_text_str(
-        hdc,
-        title,
-        &mut title_rc,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-
-    let mut val_rc = RECT {
-        left: MARGIN_X + 150,
-        top: row_top + 5,
-        right: MARGIN_X + TRACK_WIDTH,
-        bottom: row_top + 25,
-    };
-    let _ = SetTextColor(hdc, COLORREF(0x007C8084));
-    draw_text_str(
-        hdc,
-        value_str,
-        &mut val_rc,
-        DRAW_TEXT_FORMAT(2) | DT_VCENTER | DT_SINGLELINE,
-    );
-
-    // 2. Track (6 px high rounded track, RGB 70,72,78 -> BGR 0x004E4846)
-    let track_brush = CreateSolidBrush(COLORREF(0x004E4846));
-    let old_brush = SelectObject(hdc, HGDIOBJ(track_brush.0));
-    let _ = RoundRect(
-        hdc,
-        track_left,
-        track_y,
-        track_right,
-        track_y + TRACK_HEIGHT,
-        TRACK_HEIGHT,
-        TRACK_HEIGHT,
-    );
-    SelectObject(hdc, old_brush);
-    let _ = DeleteObject(HGDIOBJ(track_brush.0));
-
-    // 3. Filled part (RGB 120,170,255 -> BGR 0x00FFAA78)
-    let ratio = ((current_val - min_val) / (max_val - min_val)).clamp(0.0, 1.0);
-    let thumb_x = track_left as f32 + ratio * TRACK_WIDTH as f32;
-    let fill_right = (thumb_x as i32).clamp(track_left, track_right);
-
-    if fill_right > track_left {
-        let fill_brush = CreateSolidBrush(COLORREF(0x00FFAA78));
-        let old_brush2 = SelectObject(hdc, HGDIOBJ(fill_brush.0));
-        let _ = RoundRect(
-            hdc,
-            track_left,
-            track_y,
-            fill_right,
-            track_y + TRACK_HEIGHT,
-            TRACK_HEIGHT,
-            TRACK_HEIGHT,
-        );
-        SelectObject(hdc, old_brush2);
-        let _ = DeleteObject(HGDIOBJ(fill_brush.0));
-    }
-
-    // 4. Round white thumb (16 px)
-    let thumb_radius = THUMB_SIZE / 2;
-    let thumb_cx = thumb_x as i32;
-    let thumb_cy = track_y + TRACK_HEIGHT / 2;
-    let thumb_left = thumb_cx - thumb_radius;
-    let thumb_right = thumb_cx + thumb_radius;
-    let thumb_top = thumb_cy - thumb_radius;
-    let thumb_bottom = thumb_cy + thumb_radius;
-
-    let white_brush = CreateSolidBrush(COLORREF(0x00FFFFFF));
-    let old_brush3 = SelectObject(hdc, HGDIOBJ(white_brush.0));
-    let _ = Ellipse(hdc, thumb_left, thumb_top, thumb_right, thumb_bottom);
-    SelectObject(hdc, old_brush3);
-    let _ = DeleteObject(HGDIOBJ(white_brush.0));
-}
-
 /// Redraws the tiles while one is on, so the snow on its icon falls (15 frames a second).
 const ANIMATION_TIMER: usize = 2;
 
-/// The Accumulate tiles' area in client pixels at `scale`.
+/// The Accumulate tiles' area in client pixels at `scale`, with a few pixels around for the glow of a tile that is
+/// on.
 fn tiles_rect(scale: f32) -> RECT {
     let device = |v: i32| (v as f32 * scale).round() as i32;
     RECT {
-        left: device(MARGIN_X),
-        top: device(TILES_TOP),
-        right: device(MARGIN_X + 3 * TILE_WIDTH + 2 * TILE_GAP) + 1,
-        bottom: device(TILES_TOP + TILE_HEIGHT) + 1,
+        left: device(MARGIN_X - 5),
+        top: device(TILES_TOP - 5),
+        right: device(MARGIN_X + 3 * TILE_WIDTH + 2 * TILE_GAP + 5) + 1,
+        bottom: device(TILES_TOP + TILE_HEIGHT + 5) + 1,
     }
 }
 
-/// The icon of a surface tile as top-down opaque BGRA pixels (what a DIB wants) with their width and height.
-fn tile_icon_pixels(
-    kind: TileKind,
-    on: bool,
+/// `rgb` as GDI wants it.
+fn colorref(rgb: Rgb) -> COLORREF {
+    COLORREF(rgb.0 as u32 | (rgb.1 as u32) << 8 | (rgb.2 as u32) << 16)
+}
+
+/// The window's glass, controls and tile icons (`cx` x `cy` pixels, the layout mapped by `transform`).
+fn skin_pixmap(
+    cx: i32,
+    cy: i32,
+    transform: tiny_skia::Transform,
+    look: &ui_skin::Look,
+    tiles_only: bool,
     scale: f32,
-    time: f32,
-) -> Option<(Vec<u8>, u32, u32)> {
-    let pixmap = icon_pixmap(kind, on, scale, time)?;
+) -> Option<tiny_skia::Pixmap> {
+    let mut pixmap = tiny_skia::Pixmap::new(cx.max(1) as u32, cy.max(1) as u32)?;
+    ui_skin::paint(&mut pixmap, transform, look, tiles_only);
+    let time = animation_time();
+    for (i, kind) in [TileKind::Windows, TileKind::Dock, TileKind::Ground]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(icon) = icon_pixmap(kind, look.tiles[i], scale, time) {
+            ui_skin::tile_icon(&mut pixmap, transform, i, &icon);
+        }
+    }
+    Some(pixmap)
+}
+
+/// Copies an opaque pixmap onto the DC's bitmap at its origin, one to one.
+unsafe fn blit_pixmap(hdc: windows::Win32::Graphics::Gdi::HDC, pixmap: tiny_skia::Pixmap) {
     let (width, height) = (pixmap.width(), pixmap.height());
-    // tiny-skia gives RGBA. The pixmap is opaque, so premultiplying changes nothing.
+    // tiny-skia gives RGBA; a DIB wants BGRA. The pixmap is opaque, so premultiplying changed nothing.
     let mut pixels = pixmap.take();
     for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
-    Some((pixels, width, height))
-}
-
-/// Draws a tile's icon with its top-left corner at (`left`, `top`) in the 100% layout. The icon is rendered for the
-/// DC's scale and copied one to one, so it stays sharp at any DPI.
-unsafe fn draw_tile_icon(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    kind: TileKind,
-    on: bool,
-    left: i32,
-    top: i32,
-) {
-    let mut transform = IDENTITY;
-    let _ = GetWorldTransform(hdc, &mut transform);
-    let scale = transform.eM11;
-    let Some((pixels, width, height)) = tile_icon_pixels(kind, on, scale, animation_time()) else {
-        return;
-    };
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -826,11 +738,10 @@ unsafe fn draw_tile_icon(
         },
         ..Default::default()
     };
-    let _ = SetWorldTransform(hdc, &IDENTITY);
     SetDIBitsToDevice(
         hdc,
-        (left as f32 * scale + transform.eDx).round() as i32,
-        (top as f32 * scale + transform.eDy).round() as i32,
+        0,
+        0,
         width,
         height,
         0,
@@ -841,192 +752,16 @@ unsafe fn draw_tile_icon(
         &bmi,
         DIB_RGB_COLORS,
     );
-    let _ = SetWorldTransform(hdc, &transform);
 }
 
-unsafe fn draw_tile(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    title: &str,
-    is_on: bool,
-    left: i32,
-    top: i32,
-    hfont_normal: windows::Win32::Graphics::Gdi::HGDIOBJ,
-    tile_kind: TileKind,
-) {
-    let right = left + TILE_WIDTH;
-    let bottom = top + TILE_HEIGHT;
-
-    // Background brush: RGB(45,46,50) -> BGR 0x00322E2D
-    let bg_brush = CreateSolidBrush(COLORREF(0x00322E2D));
-    let border_color = if is_on {
-        COLORREF(0x00FFAA78)
-    } else {
-        COLORREF(0x008A8482)
-    };
-    let pen = CreatePen(PS_SOLID, 1, border_color);
-
-    let old_brush = SelectObject(hdc, HGDIOBJ(bg_brush.0));
-    let old_pen = SelectObject(hdc, HGDIOBJ(pen.0));
-
-    let _ = RoundRect(hdc, left, top, right, bottom, 8, 8);
-
-    SelectObject(hdc, old_pen);
-    SelectObject(hdc, old_brush);
-    let _ = DeleteObject(HGDIOBJ(pen.0));
-    let _ = DeleteObject(HGDIOBJ(bg_brush.0));
-
-    // Icon and label color
-    let fg_color = if is_on {
-        COLORREF(0x00FFFFFF)
-    } else {
-        COLORREF(0x008A8482)
-    };
-    draw_tile_icon(hdc, tile_kind, is_on, left + 25, top + 6);
-
-    // Label at bottom
-    let mut label_rc = RECT {
-        left: left + 5,
-        top: top + 36,
-        right: right - 5,
-        bottom: bottom - 4,
-    };
-    let _ = SetTextColor(hdc, fg_color);
-    SelectObject(hdc, hfont_normal);
-    draw_text_str(
-        hdc,
-        title,
-        &mut label_rc,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-    );
-}
-
-unsafe fn draw_switch(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    title: &str,
-    is_on: bool,
-    row_top: i32,
-    hfont_normal: windows::Win32::Graphics::Gdi::HGDIOBJ,
-) {
-    let row_left = MARGIN_X;
-    let row_right = MARGIN_X + TRACK_WIDTH;
-
-    // Label on the left
-    let mut title_rc = RECT {
-        left: row_left,
-        top: row_top,
-        right: row_left + 220,
-        bottom: row_top + SWITCH_ROW_HEIGHT,
-    };
-    let _ = SetTextColor(hdc, COLORREF(0x00DEDEDE));
-    SelectObject(hdc, hfont_normal);
-    draw_text_str(
-        hdc,
-        title,
-        &mut title_rc,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-
-    // Pill switch on the right
-    let switch_l = row_right - SWITCH_WIDTH;
-    let switch_t = row_top + (SWITCH_ROW_HEIGHT - SWITCH_HEIGHT) / 2;
-    let switch_r = row_right;
-    let switch_b = switch_t + SWITCH_HEIGHT;
-
-    let track_color = if is_on {
-        COLORREF(0x00FFAA78)
-    } else {
-        COLORREF(0x004E4846)
-    };
-    let track_brush = CreateSolidBrush(track_color);
-    let pen_null = CreatePen(PS_SOLID, 1, track_color);
-    let old_brush = SelectObject(hdc, HGDIOBJ(track_brush.0));
-    let old_pen = SelectObject(hdc, HGDIOBJ(pen_null.0));
-
-    let _ = RoundRect(
-        hdc,
-        switch_l,
-        switch_t,
-        switch_r,
-        switch_b,
-        SWITCH_HEIGHT,
-        SWITCH_HEIGHT,
-    );
-
-    SelectObject(hdc, old_pen);
-    SelectObject(hdc, old_brush);
-    let _ = DeleteObject(HGDIOBJ(pen_null.0));
-    let _ = DeleteObject(HGDIOBJ(track_brush.0));
-
-    // White round knob
-    let knob_size = SWITCH_HEIGHT - 4;
-    let knob_t = switch_t + 2;
-    let knob_l = if is_on {
-        switch_r - 2 - knob_size
-    } else {
-        switch_l + 2
-    };
-    let knob_r = knob_l + knob_size;
-    let knob_b = knob_t + knob_size;
-
-    let white_brush = CreateSolidBrush(COLORREF(0x00FFFFFF));
-    let old_brush2 = SelectObject(hdc, HGDIOBJ(white_brush.0));
-    let _ = Ellipse(hdc, knob_l, knob_t, knob_r, knob_b);
-    SelectObject(hdc, old_brush2);
-    let _ = DeleteObject(HGDIOBJ(white_brush.0));
-}
-
-/// The three Accumulate tiles.
-unsafe fn draw_tiles(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    state: &AppState,
-    hfont_normal: HGDIOBJ,
-) {
-    // Accumulate tiles
-    let acc_w = state.acc_windows.load(Ordering::Relaxed);
-    let acc_d = state.acc_dock.load(Ordering::Relaxed);
-    let acc_g = state.acc_ground.load(Ordering::Relaxed);
-
-    let t0_l = MARGIN_X;
-    let t1_l = t0_l + TILE_WIDTH + TILE_GAP;
-    let t2_l = t1_l + TILE_WIDTH + TILE_GAP;
-
-    draw_tile(
-        hdc,
-        "Windows",
-        acc_w,
-        t0_l,
-        TILES_TOP,
-        hfont_normal,
-        TileKind::Windows,
-    );
-    draw_tile(
-        hdc,
-        "Dock",
-        acc_d,
-        t1_l,
-        TILES_TOP,
-        hfont_normal,
-        TileKind::Dock,
-    );
-    draw_tile(
-        hdc,
-        "Ground",
-        acc_g,
-        t2_l,
-        TILES_TOP,
-        hfont_normal,
-        TileKind::Ground,
-    );
-}
-
-/// The label font of the settings window, 15 px Segoe UI at 100%.
-unsafe fn normal_font() -> windows::Win32::Graphics::Gdi::HFONT {
+/// A Segoe UI font of `height` pixels at 100%.
+unsafe fn ui_font(height: i32, bold: bool) -> windows::Win32::Graphics::Gdi::HFONT {
     CreateFontW(
-        15,
+        height,
         0,
         0,
         0,
-        FW_NORMAL.0 as i32,
+        if bold { FW_BOLD.0 } else { FW_NORMAL.0 } as i32,
         0,
         0,
         0,
@@ -1039,263 +774,159 @@ unsafe fn normal_font() -> windows::Win32::Graphics::Gdi::HFONT {
     )
 }
 
-unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState) {
-    let hfont_normal = CreateFontW(
-        15,
-        0,
-        0,
-        0,
-        FW_NORMAL.0 as i32,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as u32,
-        OUT_DEFAULT_PRECIS.0 as u32,
-        CLIP_DEFAULT_PRECIS.0 as u32,
-        DEFAULT_QUALITY.0 as u32,
-        DEFAULT_PITCH.0 as u32,
-        windows::core::w!("Segoe UI"),
-    );
-    let hfont_bold = CreateFontW(
-        15,
-        0,
-        0,
-        0,
-        FW_BOLD.0 as i32,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as u32,
-        OUT_DEFAULT_PRECIS.0 as u32,
-        CLIP_DEFAULT_PRECIS.0 as u32,
-        DEFAULT_QUALITY.0 as u32,
-        DEFAULT_PITCH.0 as u32,
-        windows::core::w!("Segoe UI"),
-    );
-    let old_font = SelectObject(hdc, HGDIOBJ(hfont_normal.0));
+/// The label font of the settings window, 15 px Segoe UI at 100%.
+unsafe fn normal_font() -> windows::Win32::Graphics::Gdi::HFONT {
+    ui_font(15, false)
+}
+
+/// One line of `s` in `area`, in `color`.
+unsafe fn text(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    s: &str,
+    (l, t, r, b): Box4,
+    color: Rgb,
+    format: DRAW_TEXT_FORMAT,
+) {
+    let _ = SetTextColor(hdc, colorref(color));
+    let mut rc = RECT {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    draw_text_str(hdc, s, &mut rc, format | DT_VCENTER | DT_SINGLELINE);
+}
+
+/// The window's text, over the glass. With `tiles_only`, the tiles' labels alone.
+unsafe fn draw_texts(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    state: &AppState,
+    look: &ui_skin::Look,
+    tiles_only: bool,
+) {
     let _ = SetBkMode(hdc, TRANSPARENT);
+    const DT_RIGHT: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(2);
+    if tiles_only {
+        // Made once and kept: creating a font each frame costs more than drawing the tiles.
+        static TILE_FONT: AtomicUsize = AtomicUsize::new(0);
+        if TILE_FONT.load(Ordering::Relaxed) == 0 {
+            TILE_FONT.store(normal_font().0 as usize, Ordering::Relaxed);
+        }
+        let font = HGDIOBJ(TILE_FONT.load(Ordering::Relaxed) as *mut std::ffi::c_void);
+        let old_font = SelectObject(hdc, font);
+        draw_tile_labels(hdc, look);
+        SelectObject(hdc, old_font);
+        return;
+    }
 
-    // Draw Intensity slider
-    let target_flakes = state.target_flakes.load(Ordering::Relaxed) as f32;
-    let intensity_pct = ((target_flakes - 50.0) * 100.0 / 2950.0).round() as usize;
-    let intensity_str = format!("{}%", intensity_pct);
-    draw_slider(
-        hdc,
-        "Intensity",
-        &intensity_str,
-        SLIDER1_TOP,
-        50.0,
-        3000.0,
-        target_flakes,
-    );
+    let normal = normal_font();
+    let heading = ui_font(12, true);
+    let small = ui_font(12, false);
+    let version = ui_font(13, false);
+    let old_font = SelectObject(hdc, HGDIOBJ(normal.0));
 
-    // Draw Opacity slider
-    let opacity = state.opacity.load(Ordering::Relaxed) as f32;
-    let opacity_str = format!("{}%", opacity as usize);
-    draw_slider(
-        hdc,
-        "Opacity",
-        &opacity_str,
-        SLIDER2_TOP,
-        10.0,
-        100.0,
-        opacity,
-    );
-
-    // Draw Strength slider
-    let strength = state.strength.load(Ordering::Relaxed) as f32;
-    let strength_str = format!("{}%", strength as usize);
-    draw_slider(
-        hdc,
-        "Strength",
-        &strength_str,
-        SLIDER3_TOP,
-        25.0,
-        200.0,
-        strength,
-    );
-
-    // Accumulate header
-    let mut acc_header_rc = RECT {
-        left: MARGIN_X,
-        top: ACC_HEADER_TOP,
-        right: MARGIN_X + TRACK_WIDTH,
-        bottom: ACC_HEADER_TOP + 20,
-    };
-    let _ = SetTextColor(hdc, COLORREF(0x00DEDEDE));
-    SelectObject(hdc, HGDIOBJ(hfont_bold.0));
-    draw_text_str(
-        hdc,
-        "Accumulate",
-        &mut acc_header_rc,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-
-    draw_tiles(hdc, state, HGDIOBJ(hfont_normal.0));
-
-    // Height limit switch
-    let height_lmt = state.height_limit.load(Ordering::Relaxed);
-    draw_switch(
-        hdc,
-        "Height limit",
-        height_lmt,
-        SWITCH1_TOP,
-        HGDIOBJ(hfont_normal.0),
-    );
-
-    // Mouse pushes snow switch
-    let mouse_flk = state.mouse_flakes.load(Ordering::Relaxed);
-    draw_switch(
-        hdc,
-        "Mouse pushes snow",
-        mouse_flk,
-        SWITCH2_TOP,
-        HGDIOBJ(hfont_normal.0),
-    );
-
-    // Autostart switch: read from the registry, where the installer may have set it too.
-    draw_switch(
-        hdc,
-        "Autostart",
-        super::autostart::is_enabled(),
-        SWITCH3_TOP,
-        HGDIOBJ(hfont_normal.0),
-    );
-
-    // Frame rate row label
-    let _ = SetTextColor(hdc, COLORREF(0x00DEDEDE));
-    let mut rc_fps = RECT {
-        left: 20,
-        top: FPS_TOP,
-        right: 118,
-        bottom: FPS_TOP + 40,
-    };
-    SelectObject(hdc, HGDIOBJ(hfont_normal.0));
-    draw_text_str(
-        hdc,
-        "Frame rate",
-        &mut rc_fps,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-
-    let current_fps = state.target_fps.load(Ordering::Relaxed);
-    for fps in FPS_CHOICES {
-        let r = fps_btn_rect(fps);
-        let active = current_fps == fps;
-        let bg_color = if active {
-            COLORREF(0x00F48442)
-        } else {
-            COLORREF(0x003A3D41)
-        };
-        let brush = CreateSolidBrush(bg_color);
-        let mut r_sys = r;
-        FillRect(hdc, &r_sys, brush);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
-
-        let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
-        let text_str = match fps {
-            20 => "20",
-            30 => "30",
-            60 => "60",
-            FPS_AUTO => "Auto",
-            _ => "?",
-        };
-        draw_text_str(
+    // Sliders.
+    let flakes = state.target_flakes.load(Ordering::Relaxed) as f32;
+    let values = [
+        ((flakes - 50.0) * 100.0 / 2950.0).round() as usize,
+        state.opacity.load(Ordering::Relaxed),
+        state.strength.load(Ordering::Relaxed),
+    ];
+    for ((title, value), top) in ["Intensity", "Opacity", "Strength"]
+        .into_iter()
+        .zip(values)
+        .zip(SLIDER_TOPS)
+    {
+        text(
             hdc,
-            text_str,
-            &mut r_sys,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            title,
+            (MARGIN_X, top + 5, MARGIN_X + 150, top + 25),
+            TEXT,
+            DT_LEFT,
+        );
+        text(
+            hdc,
+            &format!("{value}%"),
+            (MARGIN_X + 150, top + 5, MARGIN_X + TRACK_WIDTH, top + 25),
+            VALUE_TEXT,
+            DT_RIGHT,
         );
     }
 
-    // Pause / Resume button
-    let is_paused = state.paused.load(Ordering::Relaxed);
-    let pause_r = pause_btn_rect();
-    let p_brush = CreateSolidBrush(COLORREF(0x003A3D41));
-    let mut p_sys = pause_r;
-    FillRect(hdc, &p_sys, p_brush);
-    let _ = DeleteObject(HGDIOBJ(p_brush.0));
-    let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
-    let pause_str = if is_paused { "Resume" } else { "Pause" };
-    draw_text_str(
+    // Accumulate.
+    SelectObject(hdc, HGDIOBJ(heading.0));
+    text(
         hdc,
-        pause_str,
-        &mut p_sys,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        "ACCUMULATE",
+        (
+            MARGIN_X,
+            ACC_HEADER_TOP,
+            MARGIN_X + TRACK_WIDTH,
+            ACC_HEADER_TOP + 20,
+        ),
+        HEADING_TEXT,
+        DT_LEFT,
     );
+    SelectObject(hdc, HGDIOBJ(normal.0));
+    draw_tile_labels(hdc, look);
 
-    // Stop / Start snowfall button
-    let is_stopped = state.snowfall_stopped.load(Ordering::Relaxed);
-    let stop_r = stop_btn_rect();
-    let s_brush = CreateSolidBrush(COLORREF(0x003A3D41));
-    let mut s_sys = stop_r;
-    FillRect(hdc, &s_sys, s_brush);
-    let _ = DeleteObject(HGDIOBJ(s_brush.0));
-    let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
-    let stop_str = if is_stopped { "Start" } else { "Stop" };
-    draw_text_str(
+    // Switches; Autostart is read from the registry, where the installer may have set it too.
+    for (title, top) in ["Height limit", "Mouse pushes snow", "Autostart"]
+        .into_iter()
+        .zip(SWITCH_TOPS)
+    {
+        text(
+            hdc,
+            title,
+            (MARGIN_X, top, MARGIN_X + 220, top + SWITCH_ROW_HEIGHT),
+            TEXT,
+            DT_LEFT,
+        );
+    }
+
+    // Frame rate.
+    text(
         hdc,
-        stop_str,
-        &mut s_sys,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        "Frame rate",
+        (MARGIN_X, FPS_TOP, 118, FPS_TOP + 40),
+        TEXT,
+        DT_LEFT,
     );
+    for (i, label) in ["20", "30", "60", "Auto"].into_iter().enumerate() {
+        text(
+            hdc,
+            label,
+            fps_segment(i),
+            ui_skin::fps_text(look, i),
+            DT_CENTER,
+        );
+    }
 
-    // Clear snow button
-    let clear_r = clear_btn_rect();
-    let c_brush = CreateSolidBrush(COLORREF(0x003A3D41));
-    let mut c_sys = clear_r;
-    FillRect(hdc, &c_sys, c_brush);
-    let _ = DeleteObject(HGDIOBJ(c_brush.0));
-    let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
-    draw_text_str(
+    // Pause / Stop / Clear.
+    let paused = state.paused.load(Ordering::Relaxed);
+    let stopped = state.snowfall_stopped.load(Ordering::Relaxed);
+    for (label, b) in [
+        (
+            if paused { "Resume" } else { "Pause" },
+            ui_skin::PAUSE_BUTTON,
+        ),
+        (if stopped { "Start" } else { "Stop" }, ui_skin::STOP_BUTTON),
+        ("Clear", ui_skin::CLEAR_BUTTON),
+    ] {
+        text(hdc, label, b, BUTTON_TEXT, DT_CENTER);
+    }
+
+    // Version and updates.
+    SelectObject(hdc, HGDIOBJ(version.0));
+    text(
         hdc,
-        "Clear",
-        &mut c_sys,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        &format!("Snowfall v{}", env!("CARGO_PKG_VERSION")),
+        (MARGIN_X, UPDATE_TOP, 170, UPDATE_TOP + 17),
+        MUTED_TEXT,
+        DT_LEFT,
     );
-
-    // Update row
-    let hfont_small = CreateFontW(
-        12,
-        0,
-        0,
-        0,
-        FW_NORMAL.0 as i32,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as u32,
-        OUT_DEFAULT_PRECIS.0 as u32,
-        CLIP_DEFAULT_PRECIS.0 as u32,
-        DEFAULT_QUALITY.0 as u32,
-        DEFAULT_PITCH.0 as u32,
-        windows::core::w!("Segoe UI"),
-    );
-
-    let mut ver_rc = RECT {
-        left: MARGIN_X,
-        top: UPDATE_TOP,
-        right: 170,
-        bottom: UPDATE_TOP + 17,
-    };
-    let _ = SetTextColor(hdc, COLORREF(0x008A8482));
-    SelectObject(hdc, hfont_normal);
-    let ver_str = format!("Snowfall v{}", env!("CARGO_PKG_VERSION"));
-    draw_text_str(
-        hdc,
-        &ver_str,
-        &mut ver_rc,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-
-    let mut status_rc = RECT {
-        left: MARGIN_X,
-        top: UPDATE_TOP + 18,
-        right: 170,
-        bottom: UPDATE_TOP + 34,
-    };
-    let update_state_val = state.update_state.load(Ordering::Relaxed);
-    let status_str = match update_state_val {
+    let update_state = state.update_state.load(Ordering::Relaxed);
+    let status = match update_state {
         1 => "Checking...".to_string(),
         2 => "You have the latest version".to_string(),
         3 => {
@@ -1309,25 +940,19 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
         4 => "Check failed".to_string(),
         crate::update::STATE_DOWNLOADING => "Downloading update...".to_string(),
         crate::update::STATE_UPDATE_FAILED => "Update failed".to_string(),
-        _ => "".to_string(),
+        _ => String::new(),
     };
-    if !status_str.is_empty() {
-        SelectObject(hdc, hfont_small);
-        draw_text_str(
+    if !status.is_empty() {
+        SelectObject(hdc, HGDIOBJ(small.0));
+        text(
             hdc,
-            &status_str,
-            &mut status_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            &status,
+            (MARGIN_X, UPDATE_TOP + 18, 170, UPDATE_TOP + 34),
+            MUTED_TEXT,
+            DT_LEFT,
         );
     }
-
-    let update_r = update_btn_rect();
-    let u_brush = CreateSolidBrush(COLORREF(0x003A3D41));
-    let mut u_sys = update_r;
-    FillRect(hdc, &u_sys, u_brush);
-    let _ = DeleteObject(HGDIOBJ(u_brush.0));
-    let _ = SetTextColor(hdc, COLORREF(0x00FFFFFF));
-    let update_btn_str = match update_state_val {
+    let update_label = match update_state {
         // An installed copy updates itself; one unpacked from the zip opens the release page.
         3 if super::self_update::is_installed() => "Update now",
         3 => "Download update",
@@ -1335,19 +960,32 @@ unsafe fn draw_content(hdc: windows::Win32::Graphics::Gdi::HDC, state: &AppState
         crate::update::STATE_UPDATE_FAILED => "Open download page",
         _ => "Check for updates",
     };
-    SelectObject(hdc, hfont_normal);
-    draw_text_str(
+    SelectObject(hdc, HGDIOBJ(normal.0));
+    text(
         hdc,
-        update_btn_str,
-        &mut u_sys,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        update_label,
+        ui_skin::UPDATE_BUTTON,
+        BUTTON_TEXT,
+        DT_CENTER,
     );
 
-    let _ = DeleteObject(HGDIOBJ(hfont_small.0));
-
     SelectObject(hdc, old_font);
-    let _ = DeleteObject(HGDIOBJ(hfont_normal.0));
-    let _ = DeleteObject(HGDIOBJ(hfont_bold.0));
+    for font in [normal, heading, small, version] {
+        let _ = DeleteObject(HGDIOBJ(font.0));
+    }
+}
+
+/// The Accumulate tiles' labels, in the font selected.
+unsafe fn draw_tile_labels(hdc: windows::Win32::Graphics::Gdi::HDC, look: &ui_skin::Look) {
+    for (i, title) in ["Windows", "Dock", "Ground"].into_iter().enumerate() {
+        text(
+            hdc,
+            title,
+            tile_label(i),
+            ui_skin::tile_text(look, i),
+            DT_CENTER,
+        );
+    }
 }
 
 /// Redraws the settings window, if open, from any thread.
@@ -1486,6 +1124,7 @@ mod tests {
 
     #[test]
     fn a_slider_is_taken_by_the_edge_of_its_thumb() {
+        use crate::ui_skin::THUMB_SIZE;
         let y = SLIDER2_TOP + 32;
         // The thumb at either end sticks out half its size past the track.
         assert!(hit_test_slider(MARGIN_X + TRACK_WIDTH + THUMB_SIZE / 2, y).is_some());
@@ -1497,19 +1136,21 @@ mod tests {
     }
 
     #[test]
-    fn tile_icons_are_opaque_and_show_their_state() {
+    fn tile_icons_show_their_state() {
         for kind in [TileKind::Windows, TileKind::Dock, TileKind::Ground] {
             for scale in [1.0, 1.25, 2.0] {
-                let (on, w, h) = tile_icon_pixels(kind, true, scale, 0.0).unwrap();
-                let (off, ..) = tile_icon_pixels(kind, false, scale, 0.0).unwrap();
+                let on = icon_pixmap(kind, true, scale, 0.0).unwrap();
+                let off = icon_pixmap(kind, false, scale, 0.0).unwrap();
                 assert_eq!(
-                    (w, h),
-                    ((40.0 * scale).ceil() as u32, (26.0 * scale).ceil() as u32)
+                    (on.width(), on.height()),
+                    (
+                        (40.0f32 * scale).ceil() as u32,
+                        (26.0f32 * scale).ceil() as u32
+                    )
                 );
-                assert_eq!(on.len(), (w * h * 4) as usize);
-                // Drawn on the tile's own background, so it needs no transparency.
-                assert!(on.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
-                assert_ne!(on, off);
+                // Laid over the tile's glass: transparent around the drawing.
+                assert!(on.pixels().iter().any(|p| p.alpha() == 0));
+                assert_ne!(on.data(), off.data());
             }
         }
     }
@@ -1517,7 +1158,7 @@ mod tests {
     #[test]
     fn snow_falls_only_on_tiles_that_are_on() {
         for kind in [TileKind::Windows, TileKind::Dock, TileKind::Ground] {
-            let at = |on, time| tile_icon_pixels(kind, on, 1.25, time).unwrap().0;
+            let at = |on, time| icon_pixmap(kind, on, 1.25, time).unwrap().data().to_vec();
             assert_ne!(at(true, 0.0), at(true, 0.4));
             assert_eq!(at(false, 0.0), at(false, 0.4));
         }

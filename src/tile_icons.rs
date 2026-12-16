@@ -12,8 +12,6 @@ pub enum TileKind {
 /// Size of a tile's icon in the 100% layout.
 const ICON_WIDTH: f32 = 40.0;
 const ICON_HEIGHT: f32 = 26.0;
-/// The tile's background, RGB(45,46,50): the icon is drawn on it, so it needs no transparency.
-const TILE_BG: (u8, u8, u8) = (45, 46, 50);
 
 /// A snow cap lying on the edge `y` from `x0` to `x1`: a few soft lumps up to `height` above it, reaching a little
 /// below the edge so it covers it.
@@ -92,12 +90,12 @@ pub fn animation_time() -> f32 {
 /// shows where the snow lies: on a window's top edge, on the taskbar, or along the bottom of the screen. `time`
 /// (seconds) moves the falling flakes of a tile that is on; a tile that is off shows them still.
 pub fn icon_pixmap(kind: TileKind, on: bool, scale: f32, time: f32) -> Option<tiny_skia::Pixmap> {
-    use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+    use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
     let width = (ICON_WIDTH * scale).ceil() as u32;
     let height = (ICON_HEIGHT * scale).ceil() as u32;
     let mut pixmap = Pixmap::new(width, height)?;
-    pixmap.fill(Color::from_rgba8(TILE_BG.0, TILE_BG.1, TILE_BG.2, 255));
+    // Transparent: it is laid over the tile's glass.
     let transform = Transform::from_scale(scale, scale);
 
     let rgb = |r, g, b| {

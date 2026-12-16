@@ -151,7 +151,8 @@ impl SettingsWindow {
                         EventMask::EXPOSURE
                             | EventMask::BUTTON_PRESS
                             | EventMask::BUTTON_RELEASE
-                            | EventMask::BUTTON1_MOTION
+                            | EventMask::POINTER_MOTION
+                            | EventMask::LEAVE_WINDOW
                             | EventMask::STRUCTURE_NOTIFY,
                     ),
             )
@@ -347,12 +348,20 @@ impl SettingsWindow {
                 let (x, y) = self.layout_point(ev.event_x, ev.event_y);
                 self.dirty |= self.view.press(state, &self.actions, x, y);
             }
+            // With the button down it drags a slider; either way it lights what the mouse is over.
             Event::MotionNotify(ev) if ev.event == self.window => {
-                let (x, _) = self.layout_point(ev.event_x, ev.event_y);
+                let (x, y) = self.layout_point(ev.event_x, ev.event_y);
                 self.dirty |= self.view.drag(state, x);
+                self.dirty |= self.view.hover(Some((x, y)));
+            }
+            Event::LeaveNotify(ev) if ev.event == self.window => {
+                self.dirty |= self.view.hover(None);
             }
             Event::ButtonRelease(ev) if ev.event == self.window && ev.detail == 1 => {
-                self.view.release()
+                self.view.release();
+                let (x, y) = self.layout_point(ev.event_x, ev.event_y);
+                self.view.hover(Some((x, y)));
+                self.dirty = true;
             }
             Event::ConfigureNotify(ev) if ev.window == self.window => self.place = None,
             // The window manager may hide it too (minimizing) and show it again.
