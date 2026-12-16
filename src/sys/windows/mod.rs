@@ -31,8 +31,8 @@ use ::windows::Win32::UI::HiDpi::{
     MDT_EFFECTIVE_DPI,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, PostMessageW, SetWindowPos, ShowWindow, HWND_TOPMOST,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_CLOSE,
+    GetCursorPos, PostMessageW, SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_CLOSE,
 };
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
@@ -284,17 +284,23 @@ impl Drop for WindowsBackend {
 
         // Ask the tray thread to close its message window and wait for it.
         self.state.quit.store(true, Ordering::Relaxed);
-        let mut tray_hwnd = HWND(tray::TRAY_HWND.load(Ordering::Acquire) as *mut c_void);
-        if tray_hwnd.is_invalid() {
-            tray_hwnd = unsafe {
-                FindWindowW(::windows::core::w!("SnowfallTray"), None).unwrap_or_default()
-            };
-        }
-        if !tray_hwnd.is_invalid() {
-            let _ = unsafe { PostMessageW(tray_hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
-        }
+        // Only our own tray window: looking one up by class could find another Snowfall's (a `--dump` run next to
+        // the app) and end it. A tray thread still starting is given a moment to publish its window.
         if let Some(handle) = self.tray_thread.take() {
-            let _ = handle.join();
+            let started = std::time::Instant::now();
+            while tray::TRAY_HWND.load(Ordering::Acquire) == 0
+                && !handle.is_finished()
+                && started.elapsed() < Duration::from_secs(2)
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let tray_hwnd = HWND(tray::TRAY_HWND.load(Ordering::Acquire) as *mut c_void);
+            if !tray_hwnd.is_invalid() {
+                let _ = unsafe { PostMessageW(tray_hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                let _ = handle.join();
+            } else if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
 
         unsafe {
