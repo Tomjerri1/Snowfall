@@ -49,6 +49,10 @@ jobs:
           packaging/linux/build-appimage.sh target/release/snowfall snowfall-ci.AppImage
           dpkg-deb --info snowfall-ci.deb
           ls -l snowfall-ci.deb snowfall-ci.AppImage
+          # The image's root must be open to every user, and the license must travel with it.
+          ./snowfall-ci.AppImage --appimage-extract >/dev/null
+          test "$(stat -c %a squashfs-root)" = 755
+          test -f squashfs-root/usr/share/doc/snowfall/LICENSE
 
   test-macos:
     runs-on: macos-latest
@@ -70,7 +74,7 @@ jobs:
           cargo build --release --locked
           packaging/macos/build-app.sh target/release/snowfall v0.0.0-ci ci-out
           hdiutil verify ci-out/snowfall-v0.0.0-ci-macos.dmg
-          tar -tzf ci-out/snowfall-v0.0.0-ci-macos-app.tar.gz | head
+          tar -tzf ci-out/snowfall-v0.0.0-ci-macos-app.tar.gz | grep -qx 'Snowfall.app/Contents/Resources/LICENSE'
           ls -l ci-out
 
   lint:
