@@ -180,6 +180,10 @@ pub const STATE_FAILED: usize = 4;
 pub const STATE_DOWNLOADING: usize = 5;
 /// Windows: downloading or starting the new installer failed.
 pub const STATE_UPDATE_FAILED: usize = 6;
+/// Linux (Debian package): the new package was handed to the system's software installer; finishing there and
+/// restarting Snowfall completes the update.
+#[cfg_attr(windows, allow(dead_code))]
+pub const STATE_INSTALLER_OPENED: usize = 7;
 
 /// Checks for a newer release on a background thread and records the outcome in `state.update_state`
 /// (and the new tag in `state.update_tag`). `done` runs on that thread when the check has finished.

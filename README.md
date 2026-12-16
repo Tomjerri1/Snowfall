@@ -76,6 +76,7 @@ Settings are saved automatically and restored on the next start (Pause and Stop 
 - The tray icon uses the StatusNotifierItem protocol. KDE and most other desktops support it; **GNOME needs the AppIndicator extension**. Without it you can still quit with `Ctrl+Alt+Q`.
 - Frames are sent to the X server through shared memory (MIT-SHM) when the server is local, and through plain `PutImage` otherwise.
 - The update check runs `curl`, which must be installed.
+- **Update now** replaces the AppImage, or the extracted `snowfall`, in place (if its folder is writable) and restarts it. The `.deb` is installed system-wide: Snowfall downloads the new package and opens it in your software installer, which asks for your password; restart Snowfall when it is done.
 
 ## macOS notes
 
@@ -95,7 +96,7 @@ Settings are saved automatically and restored on the next start (Pause and Stop 
 
 ## Privacy
 
-Snowfall collects no data and makes no network connections on its own. It only reads window positions locally to find where snow can land (on Windows also window titles, to skip untitled helper windows). The one exception is **Check for updates**, in the settings window on Windows and in the tray menu on Linux and macOS: when you use it, Snowfall sends a single request to the GitHub API (api.github.com) to read the version number of the latest release. If a newer one is found, updating (**Update now** in the Windows settings for a copy installed with the installer, **Update to …** in the Linux and macOS tray menu) downloads that release's installer or archive and its signature from GitHub (github.com, which redirects to its download server), checks that it is signed with the project's key, and installs it. Nothing else is sent.
+Snowfall collects no data and makes no network connections on its own. It only reads window positions locally to find where snow can land (on Windows also window titles, to skip untitled helper windows). The one exception is **Check for updates** in the settings window: when you use it, Snowfall sends a single request to the GitHub API (api.github.com) to read the version number of the latest release. If a newer one is found, **Update now** downloads that release's file for your kind of install (the Windows installer, the Linux AppImage, `.deb` or archive, or the macOS app or archive) and its signature from GitHub (github.com, which redirects to its download server), checks that it is signed with the project's key, and installs it (a `.deb` through your system's software installer). Nothing else is sent.
 
 ## License
 
