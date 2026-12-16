@@ -1,7 +1,9 @@
 //! Layered, click-through overlay window and presentation through `UpdateLayeredWindow`.
 
 use std::ffi::c_void;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
@@ -13,10 +15,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
     LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassW, ShowWindow, TranslateMessage,
-    UnregisterClassW, UpdateLayeredWindow, IDC_ARROW, MSG, PM_REMOVE, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, ULW_ALPHA, WM_CLOSE,
-    WM_DESTROY, WM_HOTKEY, WM_QUIT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    UnregisterClassW, UpdateLayeredWindowIndirect, IDC_ARROW, MSG, PM_REMOVE, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, ULW_ALPHA,
+    UPDATELAYEREDWINDOWINFO, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_QUIT, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub struct Overlay {
@@ -207,39 +209,52 @@ impl Overlay {
     }
 
     pub fn present(&mut self) {
+        let _ = self.present_area(None);
+    }
+
+    /// Shows the buffer; with `area` (left, top, right, bottom, in overlay pixels) only that part, the rest of the
+    /// window keeps what it showed. Returns whether the window was updated.
+    pub fn present_area(&mut self, area: Option<(i32, i32, i32, i32)>) -> bool {
         if self.width <= 0 || self.height <= 0 || self.bits.is_null() {
-            return;
+            return false;
         }
-
-        unsafe {
-            let pt_src = POINT { x: 0, y: 0 };
-            let sz = SIZE {
-                cx: self.width,
-                cy: self.height,
-            };
-            let pt_dst = POINT {
-                x: self.origin_x,
-                y: self.origin_y,
-            };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-
-            let _ = UpdateLayeredWindow(
-                self.hwnd,
-                None,
-                Some(&pt_dst),
-                Some(&sz),
-                self.hmem_dc,
-                Some(&pt_src),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
-        }
+        let pt_src = POINT { x: 0, y: 0 };
+        let sz = SIZE {
+            cx: self.width,
+            cy: self.height,
+        };
+        let pt_dst = POINT {
+            x: self.origin_x,
+            y: self.origin_y,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let dirty = area.map(|(left, top, right, bottom)| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        });
+        let info = UPDATELAYEREDWINDOWINFO {
+            cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            hdcDst: HDC::default(),
+            pptDst: &pt_dst,
+            psize: &sz,
+            hdcSrc: self.hmem_dc,
+            pptSrc: &pt_src,
+            crKey: COLORREF(0),
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            prcDirty: dirty
+                .as_ref()
+                .map_or(std::ptr::null(), |r| r as *const RECT),
+        };
+        // SAFETY: every pointer in `info` points to a local that outlives the call; the DC holds the overlay's DIB.
+        unsafe { UpdateLayeredWindowIndirect(self.hwnd, &info).as_bool() }
     }
 
     pub fn pump_messages(&mut self) -> bool {

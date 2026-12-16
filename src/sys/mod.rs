@@ -65,6 +65,16 @@ pub trait Backend: Sized {
     fn pixmap_mut(&mut self) -> tiny_skia::PixmapMut<'_>;
     /// Shows the current pixmap on screen.
     fn present(&mut self);
+    /// Shows the pixels after a frame that changed only inside `area` (left, top, right, bottom, overlay pixels),
+    /// or nothing (`None`). Backends that can send part of a frame send only that; the others send it whole.
+    /// Returns `false` if what is on screen may now differ from the pixels (the update failed or was not shown), so
+    /// the next frame should be sent whole.
+    fn present_region(&mut self, area: Option<(i32, i32, i32, i32)>) -> bool {
+        if area.is_some() {
+            self.present();
+        }
+        true
+    }
     /// Handles pending OS events. Returns `false` when the app should quit.
     fn pump_events(&mut self) -> bool;
     fn set_overlay_visible(&mut self, visible: bool);

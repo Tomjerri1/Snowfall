@@ -155,6 +155,24 @@ impl Backend for MacBackend {
         autoreleasepool(|_| self.overlay.present());
     }
 
+    fn present_region(&mut self, area: Option<(i32, i32, i32, i32)>) -> bool {
+        // A layer takes whole images: any change sends the whole frame.
+        if area.is_none()
+            && self
+                .settings
+                .as_ref()
+                .is_none_or(|s| s.screen_rect(&self.layout()).is_none())
+        {
+            return true;
+        }
+        if let Some(settings) = &self.settings {
+            if let Some(rect) = settings.screen_rect(&self.layout()) {
+                self.overlay.clear_rect(rect);
+            }
+        }
+        autoreleasepool(|_| self.overlay.present())
+    }
+
     fn pump_events(&mut self) -> bool {
         // The render loop replaces `NSApplication::run`, so it has to drain autoreleased objects itself.
         autoreleasepool(|_| {

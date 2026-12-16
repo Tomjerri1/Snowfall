@@ -2558,8 +2558,10 @@ impl Snow {
 
     /// Draws `pile` and returns a rectangle around every pixel it may have touched (its paths' bounds, widened for
     /// the top stroke and antialiasing), or `None` if it drew nothing.
-    fn draw_pile(&self, pixmap: &mut PixmapMut, pile: &Pile) -> Option<tiny_skia::Rect> {
-        let touched = [
+    /// A rectangle around every pixel `pile` draws (its paths' bounds, widened for the top stroke and antialiasing),
+    /// or `None` if it draws nothing.
+    fn pile_bounds(pile: &Pile) -> Option<tiny_skia::Rect> {
+        [
             &pile.cached_shadow_path,
             &pile.cached_body_path,
             &pile.cached_top_path,
@@ -2576,7 +2578,12 @@ impl Snow {
             )
             .unwrap_or(a)
         })
-        .and_then(|bounds| bounds.outset(3.0, 3.0));
+        .and_then(|bounds| bounds.outset(3.0, 3.0))
+    }
+
+    /// Draws `pile` and returns `pile_bounds`.
+    fn draw_pile(&self, pixmap: &mut PixmapMut, pile: &Pile) -> Option<tiny_skia::Rect> {
+        let touched = Self::pile_bounds(pile);
         if let Some(ref shadow_path) = pile.cached_shadow_path {
             let mut paint = Paint::default();
             paint.set_color(bgra(0.0, 0.0, 0.0, 0.18));
@@ -2615,7 +2622,32 @@ impl Snow {
         touched
     }
 
-    /// Draws the frame onto `pixmap`, which must be fully transparent: the piles, each window hiding the piles behind
+    /// Calls `area` with (left, top, right, bottom) for every part of a `width` x `height` frame `draw` may paint:
+    /// each pile and each visible flake. A frame that differs from the last one only differs inside these areas,
+    /// this frame's and the last one's.
+    pub fn drawn_areas(&self, width: i32, height: i32, mut area: impl FnMut(f32, f32, f32, f32)) {
+        for pile in self.piles.values() {
+            if let Some(b) = Self::pile_bounds(pile) {
+                area(b.left(), b.top(), b.right(), b.bottom());
+            }
+        }
+        for flake in &self.flakes {
+            if flake.fade <= 0.01 {
+                continue;
+            }
+            // Every alpha step of a size has the same sprite size.
+            let sprite = &self.sprites[flake.bucket_idx * 16];
+            let (sw, sh) = (sprite.width as i32, sprite.height as i32);
+            let px = (flake.x - sw as f32 / 2.0).round() as i32;
+            let py = (flake.y - sh as f32 / 2.0).round() as i32;
+            if px >= width || px + sw <= 0 || py >= height || py + sh <= 0 {
+                continue;
+            }
+            area(px as f32, py as f32, (px + sw) as f32, (py + sh) as f32);
+        }
+    }
+
+    /// Draws the frame onto `pixmap`, which must be fully transparent the piles, each window hiding the piles behind
     /// it, then the flakes.
     pub fn draw(&self, pixmap: &mut PixmapMut, win_rects: &[(isize, tiny_skia::Rect)]) {
         // Where something has been drawn so far. Everything else is still transparent, so a window only has to clear
@@ -3272,6 +3304,34 @@ mod tests {
             s.update(0.05, &segs);
         }
         assert!(!s.is_still());
+    }
+
+    #[test]
+    fn clearing_only_dirty_tiles_gives_the_same_frames() {
+        let mut s = Snow::new(800.0, 600.0, 300);
+        let segs = [
+            seg(dock_owner(0), 0.0, 800.0, 560.0),
+            seg(Some(7), 100.0, 500.0, 300.0),
+        ];
+        let rects = [(
+            7,
+            tiny_skia::Rect::from_xywh(100.0, 300.0, 400.0, 280.0).unwrap(),
+        )];
+        let mut whole = tiny_skia::Pixmap::new(800, 600).unwrap();
+        let mut partial = tiny_skia::Pixmap::new(800, 600).unwrap();
+        let mut tiles = crate::dirty::DirtyTiles::new(800, 600);
+        for frame in 0..30 {
+            s.update(0.05, &segs);
+            whole.fill(tiny_skia::Color::TRANSPARENT);
+            s.draw(&mut whole.as_mut(), &rects);
+
+            tiles.begin_frame();
+            s.drawn_areas(800, 600, |l, t, r, b| tiles.mark(l, t, r, b));
+            tiles.clear(partial.data_mut());
+            s.draw(&mut partial.as_mut(), &rects);
+            tiles.bounds();
+            assert!(whole.data() == partial.data(), "frame {frame} differs");
+        }
     }
 
     #[test]
