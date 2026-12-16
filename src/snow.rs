@@ -1697,6 +1697,8 @@ impl Snow {
     }
 
     pub fn update(&mut self, dt: f32, segments: &[Segment]) {
+        // A flake removed in this update still has to be drawn away, so the update that empties the sky is not still.
+        let had_flakes = !self.flakes.is_empty();
         let mut rng = rand::thread_rng();
         self.wind_time += dt;
         let height_limit = self.height_limit;
@@ -2356,7 +2358,8 @@ impl Snow {
         }
 
         // Nothing to show changed: no flake in the air, no pile reshaped, no sweep or hop going on.
-        self.still = self.flakes.is_empty()
+        self.still = !had_flakes
+            && self.flakes.is_empty()
             && !self.clearing
             && !self.clear_hold
             && self
@@ -3167,12 +3170,17 @@ mod tests {
         assert!(!s.is_still());
         s.set_snowing(false);
         let mut seconds = 0.0;
-        while !s.is_still() && seconds < 60.0 {
+        while !s.flakes.is_empty() && seconds < 60.0 {
             s.update(0.05, &segs);
             seconds += 0.05;
+            // The update that takes the last flake away must still be drawn.
+            if s.flakes.is_empty() {
+                assert!(!s.is_still(), "the last flake's removal would not be drawn");
+            }
         }
-        assert!(s.is_still(), "still moving after a minute");
-        assert!(s.flakes.is_empty());
+        assert!(s.flakes.is_empty(), "flakes left after a minute");
+        s.update(0.05, &segs);
+        assert!(s.is_still());
         // And it stays so: nothing changes by itself.
         for _ in 0..40 {
             s.update(0.05, &segs);
