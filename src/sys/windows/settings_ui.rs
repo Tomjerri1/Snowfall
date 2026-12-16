@@ -2,19 +2,20 @@
 
 use crate::app::{AppState, FPS_AUTO, FPS_CHOICES};
 use crate::tile_icons::{animation_time, icon_pixmap, TileKind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
-    GetWorldTransform, InvalidateRect, MonitorFromPoint, RoundRect, SelectObject, SetBkMode,
-    SetDIBitsToDevice, SetGraphicsMode, SetTextColor, SetWorldTransform, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
-    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_BOLD,
-    FW_NORMAL, GM_ADVANCED, HGDIOBJ, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, PS_SOLID,
-    TRANSPARENT, XFORM,
+    GetMonitorInfoW, GetWorldTransform, InvalidateRect, MonitorFromPoint, MonitorFromRect,
+    RoundRect, SelectObject, SetBkMode, SetDIBitsToDevice, SetGraphicsMode, SetTextColor,
+    SetWorldTransform, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT,
+    DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, GM_ADVANCED, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+    XFORM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -102,9 +103,39 @@ fn scale_for(dpi: u32) -> f32 {
     }
 }
 
-/// The window's outer size for a client area of `CLIENT_WIDTH` x `CLIENT_HEIGHT` at 100%, scaled to `dpi`.
+/// How much the window is shrunk below its DPI scaling to fit its screen's work area (1.0: not at all), as `f32` bits.
+static FIT: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+fn fit() -> f32 {
+    f32::from_bits(FIT.load(Ordering::Relaxed))
+}
+
+/// The scale the window is drawn at: its DPI's, shrunk to fit the screen.
+fn window_scale(hwnd: HWND) -> f32 {
+    // SAFETY: `hwnd` is the settings window.
+    scale_for(unsafe { GetDpiForWindow(hwnd) }) * fit()
+}
+
+/// The window's outer size for a client area of `CLIENT_WIDTH` x `CLIENT_HEIGHT` at 100%, scaled to `dpi` and shrunk
+/// to fit.
 fn window_size(dpi: u32) -> (i32, i32) {
-    let scale = scale_for(dpi);
+    outer_size(dpi, scale_for(dpi) * fit())
+}
+
+/// Shrinks the window, if it has to be, so that at `dpi` it fits `work` with a margin: on a small screen at a high
+/// scaling (1366 x 768 at 125%) the whole layout would be taller than the screen, its title bar out of reach.
+fn fit_to(dpi: u32, work: &RECT) {
+    let full = scale_for(dpi);
+    let (w, h) = outer_size(dpi, full);
+    let (client_w, client_h) = (CLIENT_WIDTH as f32 * full, CLIENT_HEIGHT as f32 * full);
+    let room_w = (work.right - work.left - 24) as f32 - (w as f32 - client_w);
+    let room_h = (work.bottom - work.top - 24) as f32 - (h as f32 - client_h);
+    let fit = (room_w / client_w).min(room_h / client_h).clamp(0.4, 1.0);
+    FIT.store(fit.to_bits(), Ordering::Relaxed);
+}
+
+/// The outer size for a client area of `CLIENT_WIDTH` x `CLIENT_HEIGHT` at 100%, scaled by `scale`.
+fn outer_size(dpi: u32, scale: f32) -> (i32, i32) {
     let mut rect = RECT {
         left: 0,
         top: 0,
@@ -135,7 +166,6 @@ fn primary_dpi() -> u32 {
 fn place_window(hwnd: HWND) {
     let mut work = RECT::default();
     let mut rect = RECT::default();
-    let (w, h) = window_size(primary_dpi());
     unsafe {
         let _ = SystemParametersInfoW(
             SPI_GETWORKAREA,
@@ -143,6 +173,9 @@ fn place_window(hwnd: HWND) {
             Some(&mut work as *mut RECT as *mut std::ffi::c_void),
             Default::default(),
         );
+        let dpi = primary_dpi();
+        fit_to(dpi, &work);
+        let (w, h) = window_size(dpi);
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -166,8 +199,7 @@ fn place_window(hwnd: HWND) {
 fn layout_point(hwnd: HWND, lparam: LPARAM) -> (i32, i32) {
     let x = (lparam.0 & 0xFFFF) as i16 as i32;
     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-    // SAFETY: `hwnd` is the settings window.
-    let scale = scale_for(unsafe { GetDpiForWindow(hwnd) });
+    let scale = window_scale(hwnd);
     (
         (x as f32 / scale).round() as i32,
         (y as f32 / scale).round() as i32,
@@ -318,7 +350,7 @@ unsafe extern "system" fn settings_wnd_proc(
                         || state.acc_dock.load(Ordering::Relaxed)
                         || state.acc_ground.load(Ordering::Relaxed)
                     {
-                        let tiles = tiles_rect(scale_for(GetDpiForWindow(hwnd)));
+                        let tiles = tiles_rect(window_scale(hwnd));
                         let _ = InvalidateRect(hwnd, Some(&tiles), false);
                     }
                 }
@@ -330,7 +362,7 @@ unsafe extern "system" fn settings_wnd_proc(
             let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-            let scale = scale_for(GetDpiForWindow(hwnd));
+            let scale = window_scale(hwnd);
 
             // The icons' snowfall repaints only the tiles, many times a second: then only those are drawn, into a
             // buffer of their size. Anything else redraws the whole window.
@@ -475,9 +507,22 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         WM_DPICHANGED => {
             // Moved to a monitor with another scaling: keep the client area the same at the new DPI, where Windows
-            // suggests.
-            let (w, h) = window_size((wparam.0 & 0xFFFF) as u32);
+            // suggests, shrunk to fit that monitor.
+            let dpi = (wparam.0 & 0xFFFF) as u32;
             let suggested = &*(lparam.0 as *const RECT);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(
+                MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST),
+                &mut info,
+            )
+            .as_bool()
+            {
+                fit_to(dpi, &info.rcWork);
+            }
+            let (w, h) = window_size(dpi);
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -1476,5 +1521,24 @@ mod tests {
             assert_ne!(at(true, 0.0), at(true, 0.4));
             assert_eq!(at(false, 0.0), at(false, 0.4));
         }
+    }
+
+    #[test]
+    fn the_window_shrinks_to_fit_a_small_screen() {
+        let rect = |w, h| RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        // 1366 x 768 at 125% (taskbar 40 px): the whole layout would not fit.
+        let work = rect(1366, 728);
+        fit_to(120, &work);
+        assert!(fit() < 1.0);
+        let (_, h) = window_size(120);
+        assert!(h <= 728 - 24, "{h}");
+        // A full HD screen at 100% leaves it whole.
+        fit_to(96, &rect(1920, 1040));
+        assert_eq!(fit(), 1.0);
     }
 }
