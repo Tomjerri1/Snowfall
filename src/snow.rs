@@ -3001,36 +3001,6 @@ mod tests {
     }
 
     #[test]
-    fn the_snow_is_still_once_a_stopped_snowfall_has_landed() {
-        let mut s = Snow::new(800.0, 600.0, 300);
-        let segs = [seg(dock_owner(0), 0.0, 800.0, 560.0)];
-        for _ in 0..60 {
-            s.update(0.05, &segs);
-        }
-        // Snowing: flakes are always in the air.
-        assert!(!s.is_still());
-        s.set_snowing(false);
-        let mut seconds = 0.0;
-        while !s.is_still() && seconds < 60.0 {
-            s.update(0.05, &segs);
-            seconds += 0.05;
-        }
-        assert!(s.is_still(), "still moving after a minute");
-        assert!(s.flakes.is_empty());
-        // And it stays so: nothing changes by itself.
-        for _ in 0..40 {
-            s.update(0.05, &segs);
-            assert!(s.is_still());
-        }
-        // Snowing again wakes it.
-        s.set_snowing(true);
-        for _ in 0..5 {
-            s.update(0.05, &segs);
-        }
-        assert!(!s.is_still());
-    }
-
-    #[test]
     fn no_snow_piles_up_on_the_dock_behind_a_window() {
         let mut s = Snow::new(800.0, 600.0, 400);
         let dock = dock_owner(0);
@@ -3184,6 +3154,36 @@ mod tests {
         }
         s.start_clear();
         assert!(s.is_clearing());
+    }
+
+    #[test]
+    fn the_snow_is_still_once_a_stopped_snowfall_has_landed() {
+        let mut s = Snow::new(800.0, 600.0, 300);
+        let segs = [seg(dock_owner(0), 0.0, 800.0, 560.0)];
+        for _ in 0..60 {
+            s.update(0.05, &segs);
+        }
+        // Snowing: flakes are always in the air.
+        assert!(!s.is_still());
+        s.set_snowing(false);
+        let mut seconds = 0.0;
+        while !s.is_still() && seconds < 60.0 {
+            s.update(0.05, &segs);
+            seconds += 0.05;
+        }
+        assert!(s.is_still(), "still moving after a minute");
+        assert!(s.flakes.is_empty());
+        // And it stays so: nothing changes by itself.
+        for _ in 0..40 {
+            s.update(0.05, &segs);
+            assert!(s.is_still());
+        }
+        // Snowing again wakes it.
+        s.set_snowing(true);
+        for _ in 0..5 {
+            s.update(0.05, &segs);
+        }
+        assert!(!s.is_still());
     }
 
     #[test]
