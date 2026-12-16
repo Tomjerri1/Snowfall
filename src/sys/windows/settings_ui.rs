@@ -43,6 +43,9 @@ const SLIDER3_TOP: i32 = 145;
 const ROW_HEIGHT: i32 = 55;
 const TRACK_HEIGHT: i32 = 6;
 const THUMB_SIZE: i32 = 16;
+/// How far from the track's ends, and from the thumb's centre, a press still takes the slider: the thumb sticks out
+/// half its size past the track at either end.
+const GRAB: i32 = THUMB_SIZE / 2 + 4;
 
 const ACC_HEADER_TOP: i32 = 210;
 const TILES_TOP: i32 = 235;
@@ -72,7 +75,8 @@ enum SliderKind {
 
 struct SettingsData {
     state: Arc<AppState>,
-    dragging: Option<SliderKind>,
+    /// The slider being dragged, and how far the thumb's centre was from the mouse when it was grabbed.
+    dragging: Option<(SliderKind, i32)>,
 }
 
 const WINDOW_STYLE: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE =
@@ -422,9 +426,15 @@ unsafe extern "system" fn settings_wnd_proc(
             if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
                 if let Some(slider) = hit_test_slider(x, y) {
-                    data.dragging = Some(slider);
+                    // Grabbed by the thumb, the value moves with the mouse from where it is; pressed elsewhere on
+                    // the track, it jumps there.
+                    let thumb = thumb_x(&data.state, slider);
+                    let on_thumb = (x - thumb).abs() <= GRAB;
+                    data.dragging = Some((slider, if on_thumb { thumb - x } else { 0 }));
                     let _ = SetCapture(hwnd);
-                    update_slider_from_mouse(data, slider, x);
+                    if !on_thumb {
+                        update_slider_from_mouse(data, slider, x);
+                    }
                     let _ = InvalidateRect(hwnd, None, false);
                 } else if handle_click(&data.state, x, y) {
                     let _ = InvalidateRect(hwnd, None, false);
@@ -436,9 +446,9 @@ unsafe extern "system" fn settings_wnd_proc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
-                if let Some(slider) = data.dragging {
+                if let Some((slider, offset)) = data.dragging {
                     let (x, _) = layout_point(hwnd, lparam);
-                    update_slider_from_mouse(data, slider, x);
+                    update_slider_from_mouse(data, slider, x + offset);
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }
@@ -560,7 +570,7 @@ fn update_btn_rect() -> RECT {
 }
 
 fn hit_test_slider(x: i32, y: i32) -> Option<SliderKind> {
-    if (MARGIN_X..=MARGIN_X + TRACK_WIDTH).contains(&x) {
+    if (MARGIN_X - GRAB..=MARGIN_X + TRACK_WIDTH + GRAB).contains(&x) {
         if (SLIDER1_TOP..SLIDER1_TOP + ROW_HEIGHT).contains(&y) {
             return Some(SliderKind::Intensity);
         }
@@ -572,6 +582,17 @@ fn hit_test_slider(x: i32, y: i32) -> Option<SliderKind> {
         }
     }
     None
+}
+
+/// Where the thumb of `slider` is drawn, in the 100% layout.
+fn thumb_x(state: &AppState, slider: SliderKind) -> i32 {
+    let (min, max, value) = match slider {
+        SliderKind::Intensity => (50.0, 3000.0, state.target_flakes.load(Ordering::Relaxed)),
+        SliderKind::Opacity => (10.0, 100.0, state.opacity.load(Ordering::Relaxed)),
+        SliderKind::Strength => (25.0, 200.0, state.strength.load(Ordering::Relaxed)),
+    };
+    let ratio = ((value as f32 - min) / (max - min)).clamp(0.0, 1.0);
+    (MARGIN_X as f32 + ratio * TRACK_WIDTH as f32).round() as i32
 }
 
 fn update_slider_from_mouse(data: &SettingsData, slider: SliderKind, x: i32) {
@@ -1417,6 +1438,18 @@ fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slider_is_taken_by_the_edge_of_its_thumb() {
+        let y = SLIDER2_TOP + 32;
+        // The thumb at either end sticks out half its size past the track.
+        assert!(hit_test_slider(MARGIN_X + TRACK_WIDTH + THUMB_SIZE / 2, y).is_some());
+        assert!(hit_test_slider(MARGIN_X - THUMB_SIZE / 2, y).is_some());
+        assert!(hit_test_slider(MARGIN_X + TRACK_WIDTH + 30, y).is_none());
+        let state = AppState::new();
+        state.opacity.store(100, Ordering::Relaxed);
+        assert_eq!(thumb_x(&state, SliderKind::Opacity), MARGIN_X + TRACK_WIDTH);
+    }
 
     #[test]
     fn tile_icons_are_opaque_and_show_their_state() {
