@@ -5,6 +5,7 @@
 set -euo pipefail
 binary=$1 tag=$2 out=$3
 here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
@@ -19,6 +20,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/snowfall"
 chmod 755 "$app/Contents/MacOS/snowfall"
 cp "$here/Snowfall.icns" "$app/Contents/Resources/Snowfall.icns"
+# The license travels with every copy, as its Notices section requires.
+cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
 sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 # Apple Silicon runs only signed code; an ad-hoc signature (no developer account) is enough for that.

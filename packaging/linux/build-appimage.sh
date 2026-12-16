@@ -4,11 +4,14 @@
 set -euo pipefail
 binary=$1 out=$2
 here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
 
 # appimagetool and the AppImage runtime, pinned by version and checked by SHA-256 (as GitHub lists them): what is
 # built here is signed and shipped to every installed copy.
 tools=$(mktemp -d)
 appdir=$(mktemp -d)
+# mktemp makes the folder private (0700), and it becomes the image's root: other users could not enter it.
+chmod 755 "$appdir"
 trap 'rm -rf "$tools" "$appdir"' EXIT
 fetch() {
     curl -fsSL --proto '=https' -o "$tools/$1" "$2"
@@ -23,6 +26,8 @@ fetch runtime \
 chmod +x "$tools/appimagetool"
 
 install -Dm755 "$binary" "$appdir/usr/bin/snowfall"
+# The license travels with every copy, as its Notices section requires.
+install -Dm644 "$root/LICENSE" "$appdir/usr/share/doc/snowfall/LICENSE"
 install -Dm644 "$here/snowfall.desktop" "$appdir/snowfall.desktop"
 install -Dm644 "$here/snowfall.png" "$appdir/snowfall.png"
 install -Dm644 "$here/snowfall.png" "$appdir/usr/share/icons/hicolor/256x256/apps/snowfall.png"
