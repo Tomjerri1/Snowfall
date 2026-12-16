@@ -732,7 +732,14 @@ fn main() {
                 } else {
                     target_frame_duration
                 };
-                if frame_time < limit {
+                // Right after a refresh at 60 Hz the frame is a hair short of 1/60 s. Sleeping that hair rounds up to
+                // a whole millisecond and misses the next refresh, so a frame that close to the limit is not held back.
+                let slack = if synced {
+                    Duration::from_millis(2)
+                } else {
+                    Duration::ZERO
+                };
+                if frame_time + slack < limit {
                     std::thread::sleep(limit - frame_time);
                 }
             } else {
