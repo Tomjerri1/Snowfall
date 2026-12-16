@@ -31,7 +31,10 @@ See [Linux notes](#linux-notes) for what the desktop needs.
 
 **macOS (11 or newer, Apple Silicon and Intel)**
 
-- **`snowfall-*-macos-universal.tar.gz`**: extract it and run `./snowfall`. See [macOS notes](#macos-notes) for the first launch.
+- **`snowfall-*-macos.dmg`** (recommended): open it and drag **Snowfall** onto **Applications**. Snowfall lives in the menu bar, with no Dock icon.
+- **`snowfall-*-macos-universal.tar.gz`**: the bare program; extract it and run `./snowfall`.
+
+See [macOS notes](#macos-notes) for the first launch.
 
 > The files are not code-signed. Windows SmartScreen may show a warning: click **More info → Run anyway**. You can verify any download with the matching `.sha256` file from the release.
 
@@ -76,11 +79,9 @@ Settings are saved automatically and restored on the next start (Pause and Stop 
 
 ## macOS notes
 
-- The binary is not notarized, so Gatekeeper blocks it after a browser download. Remove the quarantine flag once, then run it:
+- Snowfall is not notarized (that needs a paid Apple developer account), so Gatekeeper blocks the first launch after a browser download. For the app: right-click **Snowfall** in Applications → **Open** → **Open**, or allow it in **System Settings → Privacy & Security → Open Anyway**. For the bare program, remove the quarantine flag once:
 
       xattr -d com.apple.quarantine ./snowfall
-
-  or allow it in **System Settings → Privacy & Security → Open Anyway**.
 - No permissions are needed: Snowfall reads only window positions, never titles or screen contents.
 - Only windows on the current Space are tracked. The overlay is drawn at one pixel per point, so snow looks slightly soft on Retina displays.
 - The app has no Dock icon; it lives in the status bar.

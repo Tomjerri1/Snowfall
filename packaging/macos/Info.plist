@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Snowfall</string>
+	<key>CFBundleDisplayName</key>
+	<string>Snowfall</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.tomjerri1.snowfall</string>
+	<key>CFBundleExecutable</key>
+	<string>snowfall</string>
+	<key>CFBundleIconFile</key>
+	<string>Snowfall</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<!-- No Dock icon and no app menu: Snowfall lives in the status bar. -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>PolyForm Noncommercial 1.0.0</string>
+</dict>
+</plist>
