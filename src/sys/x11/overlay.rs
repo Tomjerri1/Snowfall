@@ -271,21 +271,21 @@ impl Overlay {
 
     /// Shows the pixel buffer in the window.
     pub fn present(&mut self) {
-        self.present_area(None);
+        let _ = self.present_area(None);
     }
 
     /// Shows the pixel buffer; with `area` (left, top, right, bottom) only that part, the rest of the window keeps
-    /// what it showed.
-    pub fn present_area(&mut self, area: Option<(i32, i32, i32, i32)>) {
+    /// what it showed. Returns whether the update was sent.
+    pub fn present_area(&mut self, area: Option<(i32, i32, i32, i32)>) -> bool {
         if !self.visible {
-            return;
+            return false;
         }
         let (w, h) = (i32::from(self.width), i32::from(self.height));
         let (left, top, right, bottom) = area.map_or((0, 0, w, h), |(l, t, r, b)| {
             (l.clamp(0, w), t.clamp(0, h), r.clamp(0, w), b.clamp(0, h))
         });
         if left >= right || top >= bottom {
-            return;
+            return true;
         }
         match &mut self.pixels {
             Pixels::Shared(shm) => {
@@ -308,7 +308,7 @@ impl Overlay {
                     0,
                 );
                 self.shm_pending = sent.is_ok();
-                let _ = self.c.conn.flush();
+                self.c.conn.flush().is_ok() && self.shm_pending
             }
             // Whole rows: PutImage takes the rows it sends as they lie in memory.
             Pixels::Heap(buf) => put_image_rows(
@@ -335,11 +335,12 @@ pub(super) fn put_image_in_bands(
     depth: u8,
     buf: &[u8],
 ) {
-    put_image_rows(c, window, gc, width, 0..height as usize, depth, buf);
+    let _ = put_image_rows(c, window, gc, width, 0..height as usize, depth, buf);
 }
 
 /// Uploads the rows `rows` of `buf` (4 bytes a pixel, `width` wide) to the same rows of a window of `depth`, in bands
 /// that fit into one X request.
+/// Returns whether every band was sent.
 fn put_image_rows(
     c: &Conn,
     window: Window,
@@ -348,7 +349,7 @@ fn put_image_rows(
     rows: std::ops::Range<usize>,
     depth: u8,
     buf: &[u8],
-) {
+) -> bool {
     let row_bytes = width as usize * 4;
     // A PutImage request has a 24-byte header; leave some more slack.
     let max_bytes = c.conn.maximum_request_bytes().saturating_sub(64);
@@ -373,11 +374,11 @@ fn put_image_rows(
             )
             .is_err()
         {
-            return;
+            return false;
         }
         y += count;
     }
-    let _ = c.conn.flush();
+    c.conn.flush().is_ok()
 }
 
 impl Drop for Overlay {

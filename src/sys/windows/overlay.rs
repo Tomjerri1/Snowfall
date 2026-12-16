@@ -209,14 +209,14 @@ impl Overlay {
     }
 
     pub fn present(&mut self) {
-        self.present_area(None);
+        let _ = self.present_area(None);
     }
 
     /// Shows the buffer; with `area` (left, top, right, bottom, in overlay pixels) only that part, the rest of the
-    /// window keeps what it showed.
-    pub fn present_area(&mut self, area: Option<(i32, i32, i32, i32)>) {
+    /// window keeps what it showed. Returns whether the window was updated.
+    pub fn present_area(&mut self, area: Option<(i32, i32, i32, i32)>) -> bool {
         if self.width <= 0 || self.height <= 0 || self.bits.is_null() {
-            return;
+            return false;
         }
         let pt_src = POINT { x: 0, y: 0 };
         let sz = SIZE {
@@ -254,9 +254,7 @@ impl Overlay {
                 .map_or(std::ptr::null(), |r| r as *const RECT),
         };
         // SAFETY: every pointer in `info` points to a local that outlives the call; the DC holds the overlay's DIB.
-        unsafe {
-            let _ = UpdateLayeredWindowIndirect(self.hwnd, &info);
-        }
+        unsafe { UpdateLayeredWindowIndirect(self.hwnd, &info).as_bool() }
     }
 
     pub fn pump_messages(&mut self) -> bool {

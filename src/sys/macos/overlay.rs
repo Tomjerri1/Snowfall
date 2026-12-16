@@ -167,13 +167,14 @@ impl Overlay {
     }
 
     /// Shows the current buffer.
-    pub fn present(&mut self) {
+    /// Returns whether the frame was handed to the layer.
+    pub fn present(&mut self) -> bool {
         if !self.visible {
-            return;
+            return false;
         }
         // The image is a snapshot of the buffer, so the next frame may be drawn right away.
         let Some(image) = CGBitmapContextCreateImage(Some(&self.context)) else {
-            return;
+            return false;
         };
         // Without this, Core Animation cross-fades between consecutive frames.
         CATransaction::begin();
@@ -184,6 +185,7 @@ impl Overlay {
             self.layer.setContents(Some(contents));
         }
         CATransaction::commit();
+        true
     }
 
     /// Dispatches pending AppKit events (needed by the status item, hotkeys and the window server).

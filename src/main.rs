@@ -240,6 +240,8 @@ fn main() {
 
         if !is_dragging && backend.fullscreen_active() {
             backend.set_overlay_visible(false);
+            // Shown again, the overlay starts from a whole frame.
+            dirty.mark_everything();
             std::thread::sleep(Duration::from_millis(150));
             last_time = Instant::now();
             prev_cursor_pos = None;
@@ -642,7 +644,10 @@ fn main() {
             } else {
                 None
             };
-            backend.present_region(dirty.bounds());
+            // What the screen shows is uncertain after a failed update: send the next frame whole.
+            if !backend.present_region(dirty.bounds()) {
+                dirty.mark_everything();
+            }
             present_duration = present_timer.map_or(0.0, |t| t.elapsed().as_secs_f32());
         }
 
