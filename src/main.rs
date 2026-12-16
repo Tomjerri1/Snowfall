@@ -7,11 +7,9 @@ mod config;
 mod geometry;
 mod snow;
 // The settings window of Linux and macOS; Windows has its own, drawn with GDI. Tests run it everywhere.
-// Linux only so far; macOS follows.
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[cfg(any(unix, test))]
 mod settings_view;
 mod sys;
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod tile_icons;
 mod update;
 
@@ -82,8 +80,8 @@ fn main() {
 
     let state = std::sync::Arc::new(app::AppState::new());
     config::load(&state);
-    // Linux: open the settings window right away, without the tray (which needs D-Bus).
-    #[cfg(all(unix, not(target_os = "macos")))]
+    // Linux and macOS: open the settings window right away, also without a tray.
+    #[cfg(unix)]
     if std::env::args().any(|arg| arg == "--settings") {
         state.settings_toggle.store(true, Ordering::Relaxed);
     }
