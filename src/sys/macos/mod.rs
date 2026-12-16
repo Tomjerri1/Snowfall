@@ -8,6 +8,7 @@
 
 mod overlay;
 mod screens;
+mod settings_window;
 mod tracker;
 mod tray;
 mod vsync;
@@ -22,6 +23,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSEvent;
 use overlay::Overlay;
 use screens::Layout;
+use settings_window::SettingsWindow;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,6 +43,8 @@ pub struct MacBackend {
     /// Keeps the hotkey registered for as long as the backend lives.
     hotkey: Option<(GlobalHotKeyManager, HotKey)>,
     layout: RefCell<(Instant, Layout)>,
+    /// Created the first time it is opened.
+    settings: Option<SettingsWindow>,
 }
 
 fn fatal(message: String) -> ! {
@@ -115,6 +119,7 @@ impl Backend for MacBackend {
             tray,
             hotkey,
             layout: RefCell::new((Instant::now(), layout)),
+            settings: None,
         }
     }
 
@@ -141,6 +146,12 @@ impl Backend for MacBackend {
     }
 
     fn present(&mut self) {
+        // The overlay lies above the settings window: no snow is drawn over it.
+        if let Some(settings) = &self.settings {
+            if let Some(rect) = settings.screen_rect(&self.layout()) {
+                self.overlay.clear_rect(rect);
+            }
+        }
         autoreleasepool(|_| self.overlay.present());
     }
 
@@ -152,6 +163,24 @@ impl Backend for MacBackend {
                 tray.poll();
             }
         });
+        if self
+            .state
+            .settings_toggle
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            if self.settings.is_none() {
+                match SettingsWindow::new(self.mtm) {
+                    Ok(window) => self.settings = Some(window),
+                    Err(e) => eprintln!("snowfall: cannot open the settings window: {e}"),
+                }
+            }
+            if let Some(settings) = &mut self.settings {
+                autoreleasepool(|_| settings.toggle());
+            }
+        }
+        if let Some(settings) = &mut self.settings {
+            autoreleasepool(|_| settings.tick(&self.state));
+        }
         if let Some((_, hotkey)) = &self.hotkey {
             while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
                 if event.id == hotkey.id() && event.state == HotKeyState::Pressed {

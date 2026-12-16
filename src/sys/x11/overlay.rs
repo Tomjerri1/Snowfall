@@ -63,7 +63,7 @@ impl Pixels {
 }
 
 /// Finds a 32-bit TrueColor visual with the usual ARGB layout.
-fn argb_visual(c: &Conn) -> Option<Visualid> {
+pub(super) fn argb_visual(c: &Conn) -> Option<Visualid> {
     c.screen()
         .allowed_depths
         .iter()
