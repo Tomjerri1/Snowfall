@@ -112,6 +112,8 @@ pub struct SettingsWindow {
     actions: Actions,
     /// Pixels per point of the screen the window was last drawn on.
     scale: f64,
+    /// How much the layout is shrunk to fit the screen (1.0: not at all).
+    fit: f64,
     /// Draws into `buf`; kept alive for as long as `buf` is, and remade when the size changes.
     bitmap: Option<(CFRetained<CGContext>, Vec<u8>, u32, u32)>,
     dirty: bool,
@@ -151,6 +153,7 @@ impl SettingsWindow {
             settings: SettingsView::new(Fonts::load()),
             actions: macos_actions(),
             scale: 2.0,
+            fit: 1.0,
             bitmap: None,
             dirty: true,
             drawn: Instant::now(),
@@ -170,6 +173,19 @@ impl SettingsWindow {
         }
         if let Some(screen) = NSScreen::mainScreen(self.mtm) {
             let area = screen.visibleFrame();
+            // With "Larger Text" a small screen has fewer points than the layout needs (a MacBook Air: 1024 x 640):
+            // shrink it to fit between the menu bar and the Dock, title bar included.
+            let title = self.window.frame().size.height - self.view.frame().size.height;
+            let fit = ((area.size.width - 24.0) / CLIENT_WIDTH as f64)
+                .min((area.size.height - 24.0 - title) / CLIENT_HEIGHT as f64)
+                .clamp(0.4, 1.0);
+            if fit != self.fit {
+                self.fit = fit;
+                self.window.setContentSize(NSSize::new(
+                    (CLIENT_WIDTH as f64 * fit).round(),
+                    (CLIENT_HEIGHT as f64 * fit).round(),
+                ));
+            }
             let frame = self.window.frame();
             self.window.setFrameOrigin(NSPoint::new(
                 area.origin.x + area.size.width - frame.size.width - 12.0,
@@ -192,15 +208,18 @@ impl SettingsWindow {
         }
         for event in events {
             match event {
+                // The view is in points; the layout is in points at full size.
                 Mouse::Down(x, y) => {
                     self.dirty |= self.settings.press(
                         state,
                         &self.actions,
-                        x.round() as i32,
-                        y.round() as i32,
+                        (x / self.fit).round() as i32,
+                        (y / self.fit).round() as i32,
                     )
                 }
-                Mouse::Dragged(x) => self.dirty |= self.settings.drag(state, x.round() as i32),
+                Mouse::Dragged(x) => {
+                    self.dirty |= self.settings.drag(state, (x / self.fit).round() as i32)
+                }
                 Mouse::Up => self.settings.release(),
             }
         }
@@ -224,10 +243,12 @@ impl SettingsWindow {
     }
 
     fn draw(&mut self, state: &AppState) {
-        let Some(pixmap) =
-            self.settings
-                .render(state, &self.actions, self.scale as f32, animation_time())
-        else {
+        let Some(pixmap) = self.settings.render(
+            state,
+            &self.actions,
+            (self.scale * self.fit) as f32,
+            animation_time(),
+        ) else {
             return;
         };
         let (width, height) = (pixmap.width(), pixmap.height());
