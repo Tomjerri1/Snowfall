@@ -9,16 +9,14 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
-    MonitorFromRect, SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
-    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_NORMAL,
-    FW_SEMIBOLD, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
-    OUT_DEFAULT_PRECIS, TRANSPARENT,
+    MonitorFromRect, ScreenToClient, SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DEFAULT_QUALITY, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE,
+    DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
-};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
@@ -26,10 +24,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect,
     IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, RegisterClassW, SetForegroundWindow,
     SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWLP_USERDATA,
-    HWND_TOPMOST, IDC_ARROW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOW, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW, SPI_GETWORKAREA, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WM_CLOSE, WM_CREATE, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_SYSMENU,
 };
 
 // Layout constants
@@ -39,7 +38,8 @@ static SETTINGS_HWND: AtomicUsize = AtomicUsize::new(0);
 use crate::ui_skin::{
     self, fps_segment, tile_label, Box4, Hot, Rgb, ACC_HEADER_TOP, CLIENT_HEIGHT, CLIENT_WIDTH,
     FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, SLIDER_TOPS, SWITCH_ROW_HEIGHT, SWITCH_TOPS,
-    TEXT, TILES_TOP, TILE_GAP, TILE_HEIGHT, TILE_WIDTH, TRACK_WIDTH, UPDATE_TOP, VALUE_TEXT,
+    TEXT, TILES_TOP, TILE_GAP, TILE_HEIGHT, TILE_WIDTH, TITLE_HEIGHT, TRACK_WIDTH, UPDATE_TOP,
+    VALUE_TEXT,
 };
 
 /// The mouse left the window, after `TrackMouseEvent` asked (in the Controls feature of the `windows` crate).
@@ -61,6 +61,15 @@ struct SettingsData {
     tracking: bool,
     /// The slider being dragged, and how far the thumb's centre was from the mouse when it was grabbed.
     dragging: Option<(SliderKind, i32)>,
+    /// The mouse is over the title bar's close button, and pressed it.
+    close_hot: bool,
+    close_pressed: bool,
+}
+
+/// Whether (`x`, `y`) in the layout's coordinates (the title bar above them, at negative `y`) is on the close button.
+fn on_close(x: i32, y: i32) -> bool {
+    let (l, t, r, b) = ui_skin::CLOSE_BOX;
+    ui_skin::inside((l, t - TITLE_HEIGHT, r, b - TITLE_HEIGHT - 1), x, y)
 }
 
 const WINDOW_STYLE: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE =
@@ -101,7 +110,10 @@ fn window_size(dpi: u32) -> (i32, i32) {
 fn fit_to(dpi: u32, work: &RECT) {
     let full = scale_for(dpi);
     let (w, h) = outer_size(dpi, full);
-    let (client_w, client_h) = (CLIENT_WIDTH as f32 * full, CLIENT_HEIGHT as f32 * full);
+    let (client_w, client_h) = (
+        CLIENT_WIDTH as f32 * full,
+        (CLIENT_HEIGHT + TITLE_HEIGHT) as f32 * full,
+    );
     let room_w = (work.right - work.left - 24) as f32 - (w as f32 - client_w);
     let room_h = (work.bottom - work.top - 24) as f32 - (h as f32 - client_h);
     let fit = (room_w / client_w).min(room_h / client_h).clamp(0.4, 1.0);
@@ -109,18 +121,12 @@ fn fit_to(dpi: u32, work: &RECT) {
 }
 
 /// The outer size for a client area of `CLIENT_WIDTH` x `CLIENT_HEIGHT` at 100%, scaled by `scale`.
-fn outer_size(dpi: u32, scale: f32) -> (i32, i32) {
-    let mut rect = RECT {
-        left: 0,
-        top: 0,
-        right: (CLIENT_WIDTH as f32 * scale).round() as i32,
-        bottom: (CLIENT_HEIGHT as f32 * scale).round() as i32,
-    };
-    // SAFETY: `rect` is a valid RECT; the styles are the window's own.
-    unsafe {
-        let _ = AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, false, WINDOW_EX_STYLE, dpi);
-    }
-    (rect.right - rect.left, rect.bottom - rect.top)
+fn outer_size(_dpi: u32, scale: f32) -> (i32, i32) {
+    // The window draws its own title bar and has no frame: its size is the layout's and the title bar's.
+    (
+        (CLIENT_WIDTH as f32 * scale).round() as i32,
+        ((CLIENT_HEIGHT + TITLE_HEIGHT) as f32 * scale).round() as i32,
+    )
 }
 
 /// DPI of the primary monitor, where the window opens (above the taskbar's corner).
@@ -157,7 +163,8 @@ fn place_window(hwnd: HWND) {
             work.bottom - h - 12,
             w,
             h,
-            SWP_NOACTIVATE,
+            // The frame is gone (WM_NCCALCSIZE): Windows has to measure it again.
+            SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
         // Moving to another monitor may have rescaled the window (WM_DPICHANGED): align it to the corner again.
         let _ = GetWindowRect(hwnd, &mut rect);
@@ -174,9 +181,10 @@ fn layout_point(hwnd: HWND, lparam: LPARAM) -> (i32, i32) {
     let x = (lparam.0 & 0xFFFF) as i16 as i32;
     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
     let scale = window_scale(hwnd);
+    // Below the title bar the layout starts.
     (
         (x as f32 / scale).round() as i32,
-        (y as f32 / scale).round() as i32,
+        (y as f32 / scale).round() as i32 - TITLE_HEIGHT,
     )
 }
 
@@ -283,6 +291,8 @@ pub fn create_hidden(state: &Arc<AppState>) {
         let settings_data = Box::new(SettingsData {
             state: state.clone(),
             dragging: None,
+            close_hot: false,
+            close_pressed: false,
             hot: Hot::None,
             pressed: false,
             tracking: false,
@@ -307,6 +317,23 @@ pub fn create_hidden(state: &Arc<AppState>) {
             std::mem::size_of::<COLORREF>() as u32,
         );
 
+        // Without a frame Windows 11 no longer rounds the corners by itself: ask (DWMWA_WINDOW_CORNER_PREFERENCE =
+        // DWMWCP_ROUND), and give the edge a cold hairline (DWMWA_BORDER_COLOR). Older versions ignore both.
+        let round: i32 = 2;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(33),
+            &round as *const i32 as *const std::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let border = colorref((0x2E, 0x40, 0x5C));
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(34),
+            &border as *const COLORREF as *const std::ffi::c_void,
+            std::mem::size_of::<COLORREF>() as u32,
+        );
+
         place_window(hwnd);
     }
 }
@@ -322,6 +349,26 @@ unsafe extern "system" fn settings_wnd_proc(
             let _ = SetTimer(hwnd, 1, 250, None);
             let _ = SetTimer(hwnd, ANIMATION_TIMER, 66, None);
             LRESULT(0)
+        }
+        // No frame: the whole window is client area, and the title bar is drawn here.
+        WM_NCCALCSIZE if wparam.0 != 0 => LRESULT(0),
+        // The title bar moves the window, except on its close button.
+        WM_NCHITTEST => {
+            let mut point = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = ScreenToClient(hwnd, &mut point);
+            let scale = window_scale(hwnd);
+            let (x, y) = (
+                (point.x as f32 / scale).round() as i32,
+                (point.y as f32 / scale).round() as i32 - TITLE_HEIGHT,
+            );
+            if y < 0 && !on_close(x, y) {
+                LRESULT(HTCAPTION as isize)
+            } else {
+                LRESULT(HTCLIENT as isize)
+            }
         }
         WM_TIMER => {
             if wparam.0 == 1 {
@@ -377,15 +424,32 @@ unsafe extern "system" fn settings_wnd_proc(
                 let autostart = !tiles_only && super::autostart::is_enabled();
                 let look = ui_skin::look(&data.state, autostart, data.hot, data.pressed);
                 // The glass, the controls and the icons with tiny-skia, then the text on top with GDI (ClearType).
-                let transform = tiny_skia::Transform::from_scale(scale, scale)
+                let title = tiny_skia::Transform::from_scale(scale, scale)
                     .post_translate(-area.left as f32, -area.top as f32);
-                if let Some(pixmap) = skin_pixmap(cx, cy, transform, &look, tiles_only, scale) {
+                let transform = title.post_translate(0.0, TITLE_HEIGHT as f32 * scale);
+                if let Some(mut pixmap) = skin_pixmap(cx, cy, transform, &look, tiles_only, scale) {
+                    if !tiles_only {
+                        ui_skin::paint_title(
+                            &mut pixmap,
+                            title,
+                            data.close_hot,
+                            data.close_pressed,
+                        );
+                    }
                     blit_pixmap(mem_dc, pixmap);
                 }
                 // The text is laid out at the window's own pixel size (fonts made that tall, boxes scaled), not
                 // drawn small and stretched: stretched GDI text keeps the small size's spacing, and letters such
                 // as "St" run together.
-                TEXT_PLACE.set((scale, -area.left as f32, -area.top as f32));
+                if !tiles_only {
+                    TEXT_PLACE.set((scale, -area.left as f32, -area.top as f32));
+                    draw_title_text(mem_dc);
+                }
+                TEXT_PLACE.set((
+                    scale,
+                    -area.left as f32,
+                    (TITLE_HEIGHT as f32 * scale) - area.top as f32,
+                ));
                 draw_texts(mem_dc, &data.state, &look, tiles_only);
             }
 
@@ -411,7 +475,12 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_LBUTTONDOWN => {
             let (x, y) = layout_point(hwnd, lparam);
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-            if ptr != 0 {
+            if ptr != 0 && on_close(x, y) {
+                let data = &mut *(ptr as *mut SettingsData);
+                data.close_pressed = true;
+                let _ = SetCapture(hwnd);
+                let _ = InvalidateRect(hwnd, None, false);
+            } else if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
                 data.hot = ui_skin::hot_at(x, y);
                 data.pressed = true;
@@ -438,6 +507,11 @@ unsafe extern "system" fn settings_wnd_proc(
             if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
                 let (x, y) = layout_point(hwnd, lparam);
+                let close = on_close(x, y);
+                if close != data.close_hot {
+                    data.close_hot = close;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
                 if let Some((slider, offset)) = data.dragging {
                     update_slider_from_mouse(data, slider, x + offset);
                     let _ = InvalidateRect(hwnd, None, false);
@@ -466,6 +540,10 @@ unsafe extern "system" fn settings_wnd_proc(
             if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
                 data.tracking = false;
+                if data.close_hot && !data.close_pressed {
+                    data.close_hot = false;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
                 if data.dragging.is_none() && data.hot != Hot::None {
                     data.hot = Hot::None;
                     data.pressed = false;
@@ -486,11 +564,22 @@ unsafe extern "system" fn settings_wnd_proc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if ptr != 0 {
                 let data = &mut *(ptr as *mut SettingsData);
+                let (x, y) = layout_point(hwnd, lparam);
+                if data.close_pressed {
+                    data.close_pressed = false;
+                    data.close_hot = false;
+                    let _ = ReleaseCapture();
+                    // Released on the button: close it, as the system's close button did (hide it).
+                    if on_close(x, y) {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
                 if data.dragging.is_some() {
                     data.dragging = None;
                     let _ = ReleaseCapture();
                 }
-                let (x, y) = layout_point(hwnd, lparam);
                 data.pressed = false;
                 data.hot = ui_skin::hot_at(x, y);
                 let _ = InvalidateRect(hwnd, None, false);
@@ -653,9 +742,9 @@ fn tiles_rect(scale: f32) -> RECT {
     let device = |v: i32| (v as f32 * scale).round() as i32;
     RECT {
         left: device(MARGIN_X - 5),
-        top: device(TILES_TOP - 5),
+        top: device(TITLE_HEIGHT + TILES_TOP - 5),
         right: device(MARGIN_X + 3 * TILE_WIDTH + 2 * TILE_GAP + 5) + 1,
-        bottom: device(TILES_TOP + TILE_HEIGHT + 5) + 1,
+        bottom: device(TITLE_HEIGHT + TILES_TOP + TILE_HEIGHT + 5) + 1,
     }
 }
 
@@ -978,6 +1067,22 @@ unsafe fn draw_texts(
     for font in [normal, heading, small, version] {
         let _ = DeleteObject(HGDIOBJ(font.0));
     }
+}
+
+/// The title bar's text.
+unsafe fn draw_title_text(hdc: windows::Win32::Graphics::Gdi::HDC) {
+    let _ = SetBkMode(hdc, TRANSPARENT);
+    let font = ui_font(14, false);
+    let old = SelectObject(hdc, HGDIOBJ(font.0));
+    text(
+        hdc,
+        "Snowfall Settings",
+        (14, 0, CLIENT_WIDTH - 50, TITLE_HEIGHT),
+        (0xC8, 0xD6, 0xE8),
+        DT_LEFT,
+    );
+    SelectObject(hdc, old);
+    let _ = DeleteObject(HGDIOBJ(font.0));
 }
 
 /// The Accumulate tiles' labels, in the font selected.

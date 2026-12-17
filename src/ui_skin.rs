@@ -40,6 +40,13 @@ pub const UPDATE_TOP: i32 = 524;
 /// Height of the frame rate control and the Pause, Stop and Clear buttons.
 pub const CONTROL_HEIGHT: i32 = 34;
 
+/// Height of the title bar Windows' window draws itself, above the layout.
+#[cfg_attr(unix, allow(dead_code))]
+pub const TITLE_HEIGHT: i32 = 32;
+/// The close button in the title bar, in the title bar's own coordinates (its top at 0).
+#[cfg_attr(unix, allow(dead_code))]
+pub const CLOSE_BOX: Box4 = (CLIENT_WIDTH - 46, 0, CLIENT_WIDTH, TITLE_HEIGHT);
+
 /// A box: left, top, right, bottom.
 pub type Box4 = (i32, i32, i32, i32);
 
@@ -268,6 +275,59 @@ pub fn paint(pixmap: &mut Pixmap, transform: Transform, look: &Look, tiles_only:
     }
 }
 
+/// Draws Windows' own title bar (the layout's width, `TITLE_HEIGHT` tall, mapped by `transform`): the sky's top, a
+/// little lighter, faintly cracked like a sheet of ice, and the close button, red under the mouse. The title's text
+/// is left to the caller.
+#[cfg_attr(unix, allow(dead_code))]
+pub fn paint_title(
+    pixmap: &mut Pixmap,
+    transform: Transform,
+    close_hot: bool,
+    close_pressed: bool,
+) {
+    let mut p = Painter { pixmap, transform };
+    let (w, h) = (CLIENT_WIDTH as f32, TITLE_HEIGHT as f32);
+    let band = Rect::from_ltrb(-1.0, -1.0, w + 1.0, h).map(PathBuilder::from_rect);
+    p.fill(
+        band,
+        &gradient(
+            (0.0, 0.0),
+            (0.0, h),
+            &[(0.0, (0x1C, 0x2A, 0x42), 1.0), (1.0, SKY_TOP, 1.0)],
+        ),
+    );
+    p.cracks((0.0, 0.0, w * 0.5, h), 0.0, 0.45);
+    p.cracks((w * 0.42, 0.0, w - 46.0, h), 0.0, 0.35);
+    p.fill(
+        Rect::from_ltrb(0.0, h - 1.0, w, h).map(PathBuilder::from_rect),
+        &solid(FROST, 0.07),
+    );
+    let (l, t, r, b) = CLOSE_BOX;
+    let (l, t, r, b) = (l as f32, t as f32, r as f32, b as f32);
+    if close_hot {
+        let red = if close_pressed {
+            (0xA3, 0x26, 0x1A)
+        } else {
+            (0xC4, 0x2B, 0x1C)
+        };
+        p.fill(
+            Rect::from_ltrb(l, t, r, b).map(PathBuilder::from_rect),
+            &solid(red, 1.0),
+        );
+    }
+    let (cx, cy, arm) = ((l + r) / 2.0, (t + b) / 2.0, 5.0);
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - arm, cy - arm);
+    pb.line_to(cx + arm, cy + arm);
+    pb.move_to(cx + arm, cy - arm);
+    pb.line_to(cx - arm, cy + arm);
+    p.stroke(
+        pb.finish(),
+        &solid(FROST, if close_hot { 1.0 } else { 0.8 }),
+        1.0,
+    );
+}
+
 /// Draws a tile's icon (from `tile_icons`, at the pixmap's scale) onto its tile.
 pub fn tile_icon(pixmap: &mut Pixmap, transform: Transform, i: usize, icon: &Pixmap) {
     let x = (tile_left(i) + 25) as f32 * transform.sx + transform.tx;
@@ -446,7 +506,7 @@ impl Painter<'_> {
                 solid(ICE, 1.0)
             };
             self.fill(shape(), &fill);
-            self.cracks((l, t, r, b));
+            self.cracks((l, t, r, b), radius, 1.0);
             self.stroke(
                 shape(),
                 &gradient(
@@ -484,58 +544,103 @@ impl Painter<'_> {
         }
     }
 
-    /// Light cracks in the ice of a lit control: a few thin jagged lines from one point, the same every frame for
-    /// the same box. They stay inside it, clear of the rounded corners.
-    fn cracks(&mut self, (l, t, r, b): (f32, f32, f32, f32)) {
+    /// Cracks in the ice of a lit control, inside the rounded box (`l`, `t`, `r`, `b`) with corner `radius`: frost
+    /// stars, like snowflakes broken into the ice. Each box gets its own from its position, the same every frame.
+    fn cracks(&mut self, (l, t, r, b): (f32, f32, f32, f32), radius: f32, strength: f32) {
         let mut seed = (l as u32).wrapping_mul(73_856_093)
             ^ (t as u32).wrapping_mul(19_349_663)
-            ^ (r as u32).wrapping_mul(83_492_791);
-        let mut next = || {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ^ (r as u32).wrapping_mul(83_492_791)
+            ^ 0x9E37_79B9;
+        let mut rng = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
             (seed >> 8) as f32 / (1u32 << 24) as f32
         };
-        let (l, t, r, b) = (l + 4.0, t + 4.0, r - 4.0, b - 4.0);
-        if r <= l || b <= t {
-            return;
-        }
-        let clamp = |x: f32, y: f32| (x.clamp(l, r), y.clamp(t, b));
-        // Where the ice gave: off centre, as if it took a knock.
-        let origin = (
-            l + (r - l) * (0.2 + next() * 0.6),
-            t + (b - t) * (0.25 + next() * 0.5),
-        );
-        let reach = ((r - l) * 0.5).max(10.0);
-        let mut pb = PathBuilder::new();
-        let arms = 4 + (next() * 2.0) as usize;
-        for arm in 0..arms {
-            let mut angle = std::f32::consts::TAU * (arm as f32 + next() * 0.6) / arms as f32;
-            let (mut x, mut y) = origin;
-            pb.move_to(x, y);
-            let steps = 3 + (next() * 2.0) as usize;
-            for step in 0..steps {
-                angle += (next() - 0.5) * 0.9;
-                let len = reach / steps as f32 * (0.6 + next() * 0.8);
-                (x, y) = clamp(x + angle.cos() * len, y + angle.sin() * len * 0.45);
-                pb.line_to(x, y);
-                // Now and then a short branch.
-                if step == 1 && next() > 0.5 {
-                    let side = angle + if next() > 0.5 { 0.9 } else { -0.9 };
-                    let (bx, by) = clamp(x + side.cos() * len * 0.5, y + side.sin() * len * 0.35);
-                    pb.line_to(bx, by);
-                    pb.move_to(x, y);
+        let (w, h) = (r - l, b - t);
+        let mut cracks: Vec<Vec<(f32, f32)>> = Vec::new();
+        // Frost stars: from a point, five to seven arms at uneven angles, each a little crooked, with side branches
+        // that shorten towards its tip, as on a snowflake. A wide control gets two.
+        let stars = if w > h * 2.5 && rng() > 0.35 { 2 } else { 1 };
+        for star in 0..stars {
+            let span = w / stars as f32;
+            let centre = (
+                l + span * (star as f32 + 0.25 + rng() * 0.5),
+                t + h * (0.3 + rng() * 0.4),
+            );
+            let arms = 5 + (rng() * 3.0) as usize;
+            let turn = rng() * std::f32::consts::TAU;
+            let reach = (span * 0.42).max(h * 0.6) * (0.8 + rng() * 0.4);
+            for arm in 0..arms {
+                let angle =
+                    turn + std::f32::consts::TAU * arm as f32 / arms as f32 + (rng() - 0.5) * 0.5;
+                let len = reach * (0.55 + rng() * 0.6);
+                // The arm, in three crooked runs.
+                let mut line = vec![centre];
+                let (mut x, mut y) = centre;
+                let mut heading = angle;
+                for _ in 0..3 {
+                    heading += (rng() - 0.5) * 0.35;
+                    x += heading.cos() * len / 3.0;
+                    y += heading.sin() * len / 3.0;
+                    line.push((x, y));
                 }
+                // Side branches, shorter towards the tip, now on one side, now on both.
+                for (k, &(bx, by)) in line[1..].iter().enumerate() {
+                    let size = len * (0.34 - k as f32 * 0.09) * (0.7 + rng() * 0.6);
+                    if size < 1.5 || rng() < 0.25 {
+                        continue;
+                    }
+                    for side in [-1.0f32, 1.0] {
+                        if rng() < 0.3 {
+                            continue;
+                        }
+                        let a = angle + side * (0.85 + (rng() - 0.5) * 0.4);
+                        cracks.push(vec![(bx, by), (bx + a.cos() * size, by + a.sin() * size)]);
+                    }
+                }
+                cracks.push(line);
             }
         }
-        if let Some(path) = pb.finish() {
-            let stroke = Stroke {
-                width: 0.8,
-                line_cap: tiny_skia::LineCap::Round,
-                line_join: tiny_skia::LineJoin::Round,
-                ..Stroke::default()
-            };
-            self.pixmap
-                .stroke_path(&path, &solid(FROST, 0.42), &stroke, self.transform, None);
+
+        // Clipped to the control, so cracks run to its edge but not past its corners.
+        let Some(shape) = round_rect(l, t, r, b, radius) else {
+            return;
+        };
+        let Some(mut mask) = tiny_skia::Mask::new(self.pixmap.width(), self.pixmap.height()) else {
+            return;
+        };
+        mask.fill_path(&shape, FillRule::Winding, true, self.transform);
+        let mut pb = PathBuilder::new();
+        for crack in &cracks {
+            pb.move_to(crack[0].0, crack[0].1);
+            for p in &crack[1..] {
+                pb.line_to(p.0, p.1);
+            }
         }
+        let Some(path) = pb.finish() else { return };
+        let stroke = |width| Stroke {
+            width,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Miter,
+            ..Stroke::default()
+        };
+        // The break's depth, a hair below, then its bright edge.
+        let below = self.transform.pre_translate(0.4, 0.6);
+        self.pixmap.stroke_path(
+            &path,
+            &solid(DEEP_ICE, 0.38 * strength),
+            &stroke(1.1),
+            below,
+            Some(&mask),
+        );
+        self.pixmap.stroke_path(
+            &path,
+            &solid(FROST, 0.62 * strength),
+            &stroke(0.7),
+            self.transform,
+            Some(&mask),
+        );
     }
 
     fn button(&mut self, b: Box4, hot: bool, pressed: bool, active: bool) {
