@@ -1240,14 +1240,14 @@ impl Snow {
                 }
             }
 
-            if min_c <= max_c
-                && relax_range(
+            // Snow came off: the pile is redrawn, whether or not evening out its slopes changes anything more.
+            if min_c <= max_c {
+                relax_range(
                     &mut pile.heights,
                     min_c.saturating_sub(4),
                     max_c + 4,
                     MAX_SLOPE,
-                )
-            {
+                );
                 pile.dirty = true;
             }
         }
@@ -2320,16 +2320,16 @@ impl Snow {
                 }
             }
 
-            if pile_modified
-                && relax_range_around(
+            // Cut down to the height limit: redrawn, whether or not evening out its slopes changes anything more.
+            if pile_modified {
+                relax_range_around(
                     &mut pile.heights,
                     min_c.saturating_sub(4),
                     max_c + 4,
                     MAX_SLOPE,
                     disc.as_ref(),
                     &pile.bed,
-                )
-            {
+                );
                 pile.dirty = true;
             }
         }
@@ -2943,6 +2943,27 @@ mod tests {
         )];
         s.brush(200.0, 296.0, 60.0, 0.0, &rects);
         assert!(s.piles[&Some(1)].dirty);
+    }
+
+    #[test]
+    fn flinging_a_thin_layer_redraws_the_pile() {
+        let mut s = Snow::new(800.0, 600.0, 0);
+        s.set_snowing(false);
+        let segs = [seg(Some(1), 0.0, 400.0, 300.0)];
+        s.update(0.0, &segs);
+        for h in s.piles.get_mut(&Some(1)).unwrap().heights.iter_mut() {
+            *h = 2.0;
+        }
+        s.update(0.0, &segs);
+        assert!(!s.piles[&Some(1)].dirty);
+        let before = s.piles[&Some(1)].heights.clone();
+        // A hard sideways jerk throws snow off.
+        for _ in 0..5 {
+            s.fling_owner(1, 4000.0, 0.0, 0.05);
+        }
+        let pile = &s.piles[&Some(1)];
+        assert_ne!(pile.heights, before, "the fling took no snow");
+        assert!(pile.dirty);
     }
 
     #[test]
