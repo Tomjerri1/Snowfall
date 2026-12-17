@@ -446,6 +446,7 @@ impl Painter<'_> {
                 solid(ICE, 1.0)
             };
             self.fill(shape(), &fill);
+            self.cracks((l, t, r, b));
             self.stroke(
                 shape(),
                 &gradient(
@@ -480,6 +481,60 @@ impl Painter<'_> {
                 ),
                 1.0,
             );
+        }
+    }
+
+    /// Light cracks in the ice of a lit control: a few thin jagged lines from one point, the same every frame for
+    /// the same box. They stay inside it, clear of the rounded corners.
+    fn cracks(&mut self, (l, t, r, b): (f32, f32, f32, f32)) {
+        let mut seed = (l as u32).wrapping_mul(73_856_093)
+            ^ (t as u32).wrapping_mul(19_349_663)
+            ^ (r as u32).wrapping_mul(83_492_791);
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (l, t, r, b) = (l + 4.0, t + 4.0, r - 4.0, b - 4.0);
+        if r <= l || b <= t {
+            return;
+        }
+        let clamp = |x: f32, y: f32| (x.clamp(l, r), y.clamp(t, b));
+        // Where the ice gave: off centre, as if it took a knock.
+        let origin = (
+            l + (r - l) * (0.2 + next() * 0.6),
+            t + (b - t) * (0.25 + next() * 0.5),
+        );
+        let reach = ((r - l) * 0.5).max(10.0);
+        let mut pb = PathBuilder::new();
+        let arms = 4 + (next() * 2.0) as usize;
+        for arm in 0..arms {
+            let mut angle = std::f32::consts::TAU * (arm as f32 + next() * 0.6) / arms as f32;
+            let (mut x, mut y) = origin;
+            pb.move_to(x, y);
+            let steps = 3 + (next() * 2.0) as usize;
+            for step in 0..steps {
+                angle += (next() - 0.5) * 0.9;
+                let len = reach / steps as f32 * (0.6 + next() * 0.8);
+                (x, y) = clamp(x + angle.cos() * len, y + angle.sin() * len * 0.45);
+                pb.line_to(x, y);
+                // Now and then a short branch.
+                if step == 1 && next() > 0.5 {
+                    let side = angle + if next() > 0.5 { 0.9 } else { -0.9 };
+                    let (bx, by) = clamp(x + side.cos() * len * 0.5, y + side.sin() * len * 0.35);
+                    pb.line_to(bx, by);
+                    pb.move_to(x, y);
+                }
+            }
+        }
+        if let Some(path) = pb.finish() {
+            let stroke = Stroke {
+                width: 0.8,
+                line_cap: tiny_skia::LineCap::Round,
+                line_join: tiny_skia::LineJoin::Round,
+                ..Stroke::default()
+            };
+            self.pixmap
+                .stroke_path(&path, &solid(FROST, 0.42), &stroke, self.transform, None);
         }
     }
 
