@@ -66,6 +66,14 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let p = self.point(event);
+            // The view lies under the title bar too: a press on the title band moves the window, as the system's
+            // title bar did.
+            if let Some(window) = self.window() {
+                if p.y < title_height(&window, self) {
+                    window.performWindowDragWithEvent(event);
+                    return;
+                }
+            }
             MOUSE.with(|m| m.borrow_mut().push(Mouse::Down(p.x, p.y)));
         }
 
