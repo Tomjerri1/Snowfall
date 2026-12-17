@@ -3,8 +3,9 @@
 //! Everything AppKit-related runs on the main thread, which is where the render loop lives, so the loop itself
 //! pumps the NSApplication event queue (see `pump_events`).
 //!
-//! The tray menu carries all settings; `Ctrl+Option+Q` quits. Window titles are never read, so no Screen Recording
-//! or Accessibility permission is needed. Only windows on the current Space are tracked.
+//! Settings live in their own window, opened from the status bar item; `Ctrl+Option+Q` quits. Window titles are
+//! never read, so no Screen Recording or Accessibility permission is needed. Only windows on the current Space are
+//! tracked.
 
 mod overlay;
 mod screens;

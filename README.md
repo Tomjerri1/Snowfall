@@ -53,11 +53,11 @@ See [macOS notes](#macos-notes) for the first launch.
 | Intensity | Amount of falling snow, shown in % |
 | Opacity | Opacity of the falling flakes (10-100%). Piles are not affected |
 | Strength | How strong the snowfall is (25-200%): scales the fall speed and the wind |
-| Frame rate | **Auto** (default: one frame per refresh of your display, e.g. 60, 144 or 240 Hz) or a fixed 20 / 30 / 60 FPS (with a fixed rate the overlay still follows the display while a window is being moved) |
+| Frame rate | **Auto** (default: one frame per refresh of your display, e.g. 60, 144 or 240 Hz) or a fixed 20 / 30 / 60 FPS (with a fixed rate the overlay still follows the display, up to 144 FPS, while a window is being moved) |
 | Accumulate | Where snow collects: **Windows**, **Dock** (top of the taskbar), **Ground** (bottom of the screen) |
 | Height limit | On: piles stop at a fixed height. Off: piles keep growing until they fill the screen |
 | Mouse pushes snow | Cursor pushes falling flakes |
-| Pause / Clear | Freeze the simulation / blow all snow away with a wind gust (also while paused: only the gust moves, the rest of the snow stays frozen) |
+| Pause / Clear | Freeze the simulation / blow all snow away with a wind gust (also while paused: only the gust moves, the rest of the snow stays frozen; flakes the gust cannot carry off screen in time fade out) |
 | Stop | No new snow falls; flakes in the air finish falling and the snow that has landed stays. Off again, snowfall resumes from the top |
 | Autostart | Start Snowfall when you log in. Windows: the `Snowfall` entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (the same one the installer's option writes). Linux: `~/.config/autostart/snowfall.desktop`. macOS: the LaunchAgent `~/Library/LaunchAgents/io.github.tomjerri1.snowfall.plist` |
 
