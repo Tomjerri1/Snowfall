@@ -178,17 +178,23 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # Each build job hashed its own files; those hashes go into one SHA256SUMS, which is then checked as people
+      # check it, so a file changed in transfer, a line `sha256sum -c` cannot read, or a missing file stops the
+      # release. The app itself does not read checksums: it checks the .sig files below.
+      - name: Collect checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          cat *.sha256 | LC_ALL=C sort -k2 > SHA256SUMS
+          rm -- *.sha256
+          lines=$(wc -l < SHA256SUMS)
+          if [ "$lines" -ne 8 ]; then echo "::error::expected 8 checksums, got $lines"; exit 1; fi
+          sha256sum --strict -c SHA256SUMS
       # The app's updater installs a download only with a valid signature from this key: the Windows installer,
       # the Linux archive, deb and AppImage, and the macOS archive and app. Signing happens here, in a job that runs
       # no third-party actions, so nothing else ever sees the key. What is signed is each file's name (which holds
       # the version) and its SHA-256, so an older signed file cannot pass for a newer one. The app holds the public
       # half; a unit test checks it matches UPDATE_PUBLIC_KEY_HEX.
-      # Every checksum file is checked as people check them, so one that `sha256sum -c` cannot read is caught here.
-      - name: Check checksums
-        run: |
-          set -euo pipefail
-          cd dist
-          for sum in *.sha256; do sha256sum -c "$sum"; done
       - name: Sign downloads
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
