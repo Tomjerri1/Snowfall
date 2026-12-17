@@ -9,11 +9,11 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
-    MonitorFromRect, SelectObject, SetBkMode, SetDIBitsToDevice, SetGraphicsMode, SetTextColor,
-    SetWorldTransform, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT,
-    DT_SINGLELINE, DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, GM_ADVANCED, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, TRANSPARENT, XFORM,
+    MonitorFromRect, SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
+    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_NORMAL,
+    FW_SEMIBOLD, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -74,15 +74,6 @@ const WINDOW_STYLE: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE =
     windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0);
 const WINDOW_EX_STYLE: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE =
     windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0);
-
-const IDENTITY: XFORM = XFORM {
-    eM11: 1.0,
-    eM12: 0.0,
-    eM21: 0.0,
-    eM22: 1.0,
-    eDx: 0.0,
-    eDy: 0.0,
-};
 
 /// The layout is drawn in pixels at 100% scaling (96 DPI) and scaled to the window's DPI.
 fn scale_for(dpi: u32) -> f32 {
@@ -398,21 +389,11 @@ unsafe extern "system" fn settings_wnd_proc(
                 if let Some(pixmap) = skin_pixmap(cx, cy, transform, &look, tiles_only, scale) {
                     blit_pixmap(mem_dc, pixmap);
                 }
-                // The 100% layout scaled to the window's DPI: the text's boxes and fonts follow the transform. It
-                // also moves the drawn area to the buffer's origin.
-                SetGraphicsMode(mem_dc, GM_ADVANCED);
-                let _ = SetWorldTransform(
-                    mem_dc,
-                    &XFORM {
-                        eM11: scale,
-                        eM22: scale,
-                        eDx: -area.left as f32,
-                        eDy: -area.top as f32,
-                        ..IDENTITY
-                    },
-                );
+                // The text is laid out at the window's own pixel size (fonts made that tall, boxes scaled), not
+                // drawn small and stretched: stretched GDI text keeps the small size's spacing, and letters such
+                // as "St" run together.
+                TEXT_PLACE.set((scale, -area.left as f32, -area.top as f32));
                 draw_texts(mem_dc, &data.state, &look, tiles_only);
-                let _ = SetWorldTransform(mem_dc, &IDENTITY);
             }
 
             let _ = BitBlt(
@@ -754,7 +735,7 @@ unsafe fn blit_pixmap(hdc: windows::Win32::Graphics::Gdi::HDC, pixmap: tiny_skia
     );
 }
 
-/// A Segoe UI font of `height` pixels at 100%.
+/// A Segoe UI font of `height` pixels at 100%, made for the scale the text is drawn at.
 unsafe fn ui_font(height: i32, bold: bool) -> windows::Win32::Graphics::Gdi::HFONT {
     // Windows 11's own UI font when it is there (Segoe UI Variable), else Segoe UI. Bold is semibold, as Windows 11
     // sets headings.
@@ -774,7 +755,7 @@ unsafe fn ui_font(height: i32, bold: bool) -> windows::Win32::Graphics::Gdi::HFO
         windows::core::w!("Segoe UI")
     };
     CreateFontW(
-        height,
+        (height as f32 * TEXT_PLACE.get().0).round() as i32,
         0,
         0,
         0,
@@ -796,7 +777,12 @@ unsafe fn normal_font() -> windows::Win32::Graphics::Gdi::HFONT {
     ui_font(15, false)
 }
 
-/// One line of `s` in `area`, in `color`.
+thread_local! {
+    /// How the 100% layout maps onto the buffer the text is drawn into: scale, then offset.
+    static TEXT_PLACE: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((1.0, 0.0, 0.0)) };
+}
+
+/// One line of `s` in `area` (100% layout), in `color`.
 unsafe fn text(
     hdc: windows::Win32::Graphics::Gdi::HDC,
     s: &str,
@@ -805,11 +791,14 @@ unsafe fn text(
     format: DRAW_TEXT_FORMAT,
 ) {
     let _ = SetTextColor(hdc, colorref(color));
+    let (scale, dx, dy) = TEXT_PLACE.get();
+    let x = |v: i32| (v as f32 * scale + dx).round() as i32;
+    let y = |v: i32| (v as f32 * scale + dy).round() as i32;
     let mut rc = RECT {
-        left: l,
-        top: t,
-        right: r,
-        bottom: b,
+        left: x(l),
+        top: y(t),
+        right: x(r),
+        bottom: y(b),
     };
     draw_text_str(hdc, s, &mut rc, format | DT_VCENTER | DT_SINGLELINE);
 }
@@ -824,10 +813,18 @@ unsafe fn draw_texts(
     let _ = SetBkMode(hdc, TRANSPARENT);
     const DT_RIGHT: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(2);
     if tiles_only {
-        // Made once and kept: creating a font each frame costs more than drawing the tiles.
+        // Made once per scale and kept: creating a font each frame costs more than drawing the tiles.
         static TILE_FONT: AtomicUsize = AtomicUsize::new(0);
-        if TILE_FONT.load(Ordering::Relaxed) == 0 {
-            TILE_FONT.store(normal_font().0 as usize, Ordering::Relaxed);
+        static TILE_FONT_SCALE: AtomicU32 = AtomicU32::new(0);
+        let scale = TEXT_PLACE.get().0.to_bits();
+        if TILE_FONT.load(Ordering::Relaxed) == 0
+            || TILE_FONT_SCALE.load(Ordering::Relaxed) != scale
+        {
+            let old = TILE_FONT.swap(normal_font().0 as usize, Ordering::Relaxed);
+            if old != 0 {
+                let _ = DeleteObject(HGDIOBJ(old as *mut std::ffi::c_void));
+            }
+            TILE_FONT_SCALE.store(scale, Ordering::Relaxed);
         }
         let font = HGDIOBJ(TILE_FONT.load(Ordering::Relaxed) as *mut std::ffi::c_void);
         let old_font = SelectObject(hdc, font);
@@ -905,7 +902,7 @@ unsafe fn draw_texts(
     text(
         hdc,
         "Frame rate",
-        (MARGIN_X, FPS_TOP, 118, FPS_TOP + 40),
+        (MARGIN_X, FPS_TOP, 118, FPS_TOP + ui_skin::CONTROL_HEIGHT),
         TEXT,
         DT_LEFT,
     );

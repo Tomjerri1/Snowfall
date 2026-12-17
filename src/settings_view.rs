@@ -364,7 +364,7 @@ impl SettingsView {
             15.0,
             TEXT,
             Align::Left,
-            (MARGIN_X, FPS_TOP, 118, FPS_TOP + 40),
+            (MARGIN_X, FPS_TOP, 118, FPS_TOP + ui_skin::CONTROL_HEIGHT),
         );
         for (i, fps) in FPS_CHOICES.into_iter().enumerate() {
             let label = if fps == FPS_AUTO {
@@ -642,7 +642,7 @@ mod tests {
                 (pixmap.width(), pixmap.height()),
                 (
                     (340.0 * scale).round() as u32,
-                    (615.0 * scale).round() as u32
+                    (CLIENT_HEIGHT as f32 * scale).round() as u32
                 )
             );
             // Opaque everywhere, and the controls are drawn over the dark background: the snowball thumbs are
@@ -669,7 +669,7 @@ mod tests {
         .unwrap();
         // The "Frame rate" label's box: background only without a font, light text with one.
         let lit = |pixmap: &Pixmap| {
-            (FPS_TOP..FPS_TOP + 40)
+            (FPS_TOP..FPS_TOP + ui_skin::CONTROL_HEIGHT)
                 .flat_map(|y| (20..118).map(move |x| (x, y)))
                 .filter(|&(x, y)| pixmap.pixel(x as u32, y as u32).unwrap().red() > 150)
                 .count()

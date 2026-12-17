@@ -12,39 +12,41 @@ use tiny_skia::{
 // ---- Layout (100% pixels) ----
 
 pub const CLIENT_WIDTH: i32 = 340;
-pub const CLIENT_HEIGHT: i32 = 615;
+pub const CLIENT_HEIGHT: i32 = 570;
 pub const MARGIN_X: i32 = 20;
 pub const TRACK_WIDTH: i32 = 300;
-pub const SLIDER_TOPS: [i32; 3] = [15, 80, 145];
-pub const ROW_HEIGHT: i32 = 55;
+pub const SLIDER_TOPS: [i32; 3] = [12, 66, 120];
+pub const ROW_HEIGHT: i32 = 50;
 /// The slider track's centre line, below a row's top.
 pub const TRACK_CENTER: f32 = 35.0;
 pub const THUMB_SIZE: i32 = 16;
 /// How far from the track's ends, and from the thumb's centre, a press still takes the slider: the thumb sticks out
 /// half its size past the track at either end. One pixel more than the thumb covers, for rounding at odd scalings.
 pub const GRAB: i32 = THUMB_SIZE / 2 + 1;
-pub const ACC_HEADER_TOP: i32 = 210;
-pub const TILES_TOP: i32 = 235;
+pub const ACC_HEADER_TOP: i32 = 185;
+pub const TILES_TOP: i32 = 210;
 pub const TILE_WIDTH: i32 = 90;
 pub const TILE_HEIGHT: i32 = 66;
 pub const TILE_GAP: i32 = 15;
-pub const SWITCH_TOPS: [i32; 3] = [315, 360, 405];
+pub const SWITCH_TOPS: [i32; 3] = [290, 335, 380];
 pub const SWITCH_ROW_HEIGHT: i32 = 35;
 pub const SWITCH_WIDTH: i32 = 44;
 pub const SWITCH_HEIGHT: i32 = 22;
-pub const FPS_TOP: i32 = 455;
+pub const FPS_TOP: i32 = 430;
 pub const FPS_LEFT: i32 = 120;
 pub const FPS_SEGMENT: i32 = 50;
-pub const BUTTON_TOP: i32 = 510;
-pub const UPDATE_TOP: i32 = 560;
+pub const BUTTON_TOP: i32 = 478;
+pub const UPDATE_TOP: i32 = 524;
+/// Height of the frame rate control and the Pause, Stop and Clear buttons.
+pub const CONTROL_HEIGHT: i32 = 34;
 
 /// A box: left, top, right, bottom.
 pub type Box4 = (i32, i32, i32, i32);
 
-pub const PAUSE_BUTTON: Box4 = (20, BUTTON_TOP, 113, BUTTON_TOP + 40);
-pub const STOP_BUTTON: Box4 = (123, BUTTON_TOP, 217, BUTTON_TOP + 40);
-pub const CLEAR_BUTTON: Box4 = (227, BUTTON_TOP, 320, BUTTON_TOP + 40);
-pub const UPDATE_BUTTON: Box4 = (180, UPDATE_TOP, 320, UPDATE_TOP + 34);
+pub const PAUSE_BUTTON: Box4 = (20, BUTTON_TOP, 113, BUTTON_TOP + CONTROL_HEIGHT);
+pub const STOP_BUTTON: Box4 = (123, BUTTON_TOP, 217, BUTTON_TOP + CONTROL_HEIGHT);
+pub const CLEAR_BUTTON: Box4 = (227, BUTTON_TOP, 320, BUTTON_TOP + CONTROL_HEIGHT);
+pub const UPDATE_BUTTON: Box4 = (188, UPDATE_TOP, 320, UPDATE_TOP + 30);
 
 pub fn tile_left(i: usize) -> i32 {
     MARGIN_X + i as i32 * (TILE_WIDTH + TILE_GAP)
@@ -53,7 +55,7 @@ pub fn tile_left(i: usize) -> i32 {
 /// The `i`th segment of the frame rate control (20, 30, 60, Auto).
 pub fn fps_segment(i: usize) -> Box4 {
     let l = FPS_LEFT + i as i32 * FPS_SEGMENT;
-    (l, FPS_TOP, l + FPS_SEGMENT, FPS_TOP + 40)
+    (l, FPS_TOP, l + FPS_SEGMENT, FPS_TOP + CONTROL_HEIGHT)
 }
 
 /// The switch of row `top`.
