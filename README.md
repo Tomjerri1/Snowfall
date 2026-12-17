@@ -36,7 +36,7 @@ See [Linux notes](#linux-notes) for what the desktop needs.
 
 See [macOS notes](#macos-notes) for the first launch.
 
-> The files are not code-signed. Windows SmartScreen may show a warning: click **More info → Run anyway**. You can verify any download with the matching `.sha256` file from the release.
+> The files are not code-signed. Windows SmartScreen may show a warning: click **More info → Run anyway**. You can verify any download against its line in the release's `SHA256SUMS` file (on Linux, in the download folder: `sha256sum -c --ignore-missing SHA256SUMS`).
 
 ## Usage
 
