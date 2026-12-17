@@ -12,10 +12,10 @@ use std::sync::Arc;
 use tiny_skia::{Pixmap, Transform};
 
 use crate::ui_skin::{
-    self, fps_segment, inside, tile_label, tile_left, Hot, Rgb, ACC_HEADER_TOP, BUTTON_TEXT,
-    CLEAR_BUTTON, FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, PAUSE_BUTTON, ROW_HEIGHT,
-    SLIDER_TOPS, STOP_BUTTON, SWITCH_ROW_HEIGHT, SWITCH_TOPS, TEXT, TILES_TOP, TILE_HEIGHT,
-    TILE_WIDTH, TRACK_WIDTH, UPDATE_BUTTON, UPDATE_TOP, VALUE_TEXT,
+    self, fps_segment, inside, tile_label, tile_left, Hot, Rgb, ACC_HEADER_TOP, CLEAR_BUTTON,
+    FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, PAUSE_BUTTON, ROW_HEIGHT, SLIDER_TOPS,
+    STOP_BUTTON, SWITCH_ROW_HEIGHT, SWITCH_TOPS, TEXT, TILES_TOP, TILE_HEIGHT, TILE_WIDTH,
+    TRACK_WIDTH, UPDATE_BUTTON, UPDATE_TOP, VALUE_TEXT,
 };
 pub use crate::ui_skin::{CLIENT_HEIGHT, CLIENT_WIDTH};
 
@@ -320,8 +320,8 @@ impl SettingsView {
         // Accumulate tiles.
         c.text(
             bold,
-            "ACCUMULATE",
-            12.0,
+            ui_skin::HEADING,
+            14.0,
             HEADING_TEXT,
             Align::Left,
             (
@@ -385,12 +385,22 @@ impl SettingsView {
         // Pause / Stop / Clear.
         let paused = state.paused.load(Ordering::Relaxed);
         let stopped = state.snowfall_stopped.load(Ordering::Relaxed);
-        for (label, b) in [
+        for (i, (label, b)) in [
             (if paused { "Resume" } else { "Pause" }, PAUSE_BUTTON),
             (if stopped { "Start" } else { "Stop" }, STOP_BUTTON),
             ("Clear", CLEAR_BUTTON),
-        ] {
-            c.text(regular, label, 15.0, BUTTON_TEXT, Align::Center, b);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            c.text(
+                regular,
+                label,
+                15.0,
+                ui_skin::button_text(&look, i),
+                Align::Center,
+                b,
+            );
         }
 
         // Version and updates.
@@ -432,7 +442,7 @@ impl SettingsView {
             regular,
             label,
             15.0,
-            BUTTON_TEXT,
+            ui_skin::button_text(&look, 3),
             Align::Center,
             UPDATE_BUTTON,
         );

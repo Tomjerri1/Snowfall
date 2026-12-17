@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromRect, SelectObject, SetBkMode, SetDIBitsToDevice, SetGraphicsMode, SetTextColor,
     SetWorldTransform, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
     DEFAULT_PITCH, DEFAULT_QUALITY, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT,
-    DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, GM_ADVANCED, HGDIOBJ, MONITORINFO,
+    DT_SINGLELINE, DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, GM_ADVANCED, HGDIOBJ, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS, TRANSPARENT, XFORM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -37,10 +37,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 static SETTINGS_HWND: AtomicUsize = AtomicUsize::new(0);
 
 use crate::ui_skin::{
-    self, fps_segment, tile_label, Box4, Hot, Rgb, ACC_HEADER_TOP, BUTTON_TEXT, CLIENT_HEIGHT,
-    CLIENT_WIDTH, FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, ROW_HEIGHT, SLIDER_TOPS,
-    SWITCH_ROW_HEIGHT, SWITCH_TOPS, TEXT, TILES_TOP, TILE_GAP, TILE_HEIGHT, TILE_WIDTH,
-    TRACK_WIDTH, UPDATE_TOP, VALUE_TEXT,
+    self, fps_segment, tile_label, Box4, Hot, Rgb, ACC_HEADER_TOP, CLIENT_HEIGHT, CLIENT_WIDTH,
+    FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, ROW_HEIGHT, SLIDER_TOPS, SWITCH_ROW_HEIGHT,
+    SWITCH_TOPS, TEXT, TILES_TOP, TILE_GAP, TILE_HEIGHT, TILE_WIDTH, TRACK_WIDTH, UPDATE_TOP,
+    VALUE_TEXT,
 };
 
 const SLIDER1_TOP: i32 = SLIDER_TOPS[0];
@@ -756,12 +756,29 @@ unsafe fn blit_pixmap(hdc: windows::Win32::Graphics::Gdi::HDC, pixmap: tiny_skia
 
 /// A Segoe UI font of `height` pixels at 100%.
 unsafe fn ui_font(height: i32, bold: bool) -> windows::Win32::Graphics::Gdi::HFONT {
+    // Windows 11's own UI font when it is there (Segoe UI Variable), else Segoe UI. Bold is semibold, as Windows 11
+    // sets headings.
+    static VARIABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let variable = *VARIABLE.get_or_init(|| {
+        std::env::var_os("WINDIR")
+            .map(|dir| {
+                std::path::Path::new(&dir)
+                    .join("Fonts")
+                    .join("SegUIVar.ttf")
+            })
+            .is_some_and(|font| font.is_file())
+    });
+    let face = if variable {
+        windows::core::w!("Segoe UI Variable Text")
+    } else {
+        windows::core::w!("Segoe UI")
+    };
     CreateFontW(
         height,
         0,
         0,
         0,
-        if bold { FW_BOLD.0 } else { FW_NORMAL.0 } as i32,
+        if bold { FW_SEMIBOLD.0 } else { FW_NORMAL.0 } as i32,
         0,
         0,
         0,
@@ -770,7 +787,7 @@ unsafe fn ui_font(height: i32, bold: bool) -> windows::Win32::Graphics::Gdi::HFO
         CLIP_DEFAULT_PRECIS.0 as u32,
         DEFAULT_QUALITY.0 as u32,
         DEFAULT_PITCH.0 as u32,
-        windows::core::w!("Segoe UI"),
+        face,
     )
 }
 
@@ -820,7 +837,7 @@ unsafe fn draw_texts(
     }
 
     let normal = normal_font();
-    let heading = ui_font(12, true);
+    let heading = ui_font(14, true);
     let small = ui_font(12, false);
     let version = ui_font(13, false);
     let old_font = SelectObject(hdc, HGDIOBJ(normal.0));
@@ -857,7 +874,7 @@ unsafe fn draw_texts(
     SelectObject(hdc, HGDIOBJ(heading.0));
     text(
         hdc,
-        "ACCUMULATE",
+        ui_skin::HEADING,
         (
             MARGIN_X,
             ACC_HEADER_TOP,
@@ -905,15 +922,18 @@ unsafe fn draw_texts(
     // Pause / Stop / Clear.
     let paused = state.paused.load(Ordering::Relaxed);
     let stopped = state.snowfall_stopped.load(Ordering::Relaxed);
-    for (label, b) in [
+    for (i, (label, b)) in [
         (
             if paused { "Resume" } else { "Pause" },
             ui_skin::PAUSE_BUTTON,
         ),
         (if stopped { "Start" } else { "Stop" }, ui_skin::STOP_BUTTON),
         ("Clear", ui_skin::CLEAR_BUTTON),
-    ] {
-        text(hdc, label, b, BUTTON_TEXT, DT_CENTER);
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        text(hdc, label, b, ui_skin::button_text(look, i), DT_CENTER);
     }
 
     // Version and updates.
@@ -965,7 +985,7 @@ unsafe fn draw_texts(
         hdc,
         update_label,
         ui_skin::UPDATE_BUTTON,
-        BUTTON_TEXT,
+        ui_skin::button_text(look, 3),
         DT_CENTER,
     );
 

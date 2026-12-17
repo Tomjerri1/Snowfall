@@ -76,11 +76,15 @@ pub const TEXT: Rgb = (0xE6, 0xF0, 0xFA);
 /// Values next to the sliders.
 pub const VALUE_TEXT: Rgb = (0xA8, 0xDC, 0xFF);
 /// The section heading.
-pub const HEADING_TEXT: Rgb = (0x8F, 0xAA, 0xC8);
+pub const HEADING_TEXT: Rgb = (0xE6, 0xF0, 0xFA);
 /// Version, update status, and the label of a tile that is off.
 pub const MUTED_TEXT: Rgb = (0x7A, 0x8F, 0xA8);
 /// Text on a button.
 pub const BUTTON_TEXT: Rgb = (0xF2, 0xF8, 0xFF);
+/// Text on a control filled with ice.
+pub const ON_ICE_TEXT: Rgb = (0x0B, 0x1A, 0x2E);
+/// The section heading, in Windows 11's sentence case.
+pub const HEADING: &str = "Accumulate";
 
 const SKY_TOP: Rgb = (0x15, 0x20, 0x33);
 const SKY_BOTTOM: Rgb = (0x0B, 0x10, 0x1C);
@@ -214,10 +218,12 @@ pub fn paint(pixmap: &mut Pixmap, transform: Transform, look: &Look, tiles_only:
     p.background();
     if !tiles_only {
         for (i, &top) in SLIDER_TOPS.iter().enumerate() {
-            p.slider(top, look.sliders[i], look.hot == Hot::Slider(i));
+            let hot = look.hot == Hot::Slider(i);
+            p.slider(top, look.sliders[i], hot, hot && look.pressed);
         }
         for (i, &top) in SWITCH_TOPS.iter().enumerate() {
-            p.switch(top, look.switches[i], look.hot == Hot::Switch(i));
+            let hot = look.hot == Hot::Switch(i);
+            p.switch(top, look.switches[i], hot, hot && look.pressed);
         }
         p.fps(look);
         for (i, b) in [PAUSE_BUTTON, STOP_BUTTON, CLEAR_BUTTON, UPDATE_BUTTON]
@@ -225,7 +231,7 @@ pub fn paint(pixmap: &mut Pixmap, transform: Transform, look: &Look, tiles_only:
             .enumerate()
         {
             let hot = look.hot == Hot::Button(i);
-            p.glass(b, 9.0, hot, hot && look.pressed, look.buttons_active[i]);
+            p.button(b, hot, hot && look.pressed, look.buttons_active[i]);
         }
         p.separator(ACC_HEADER_TOP - 6);
         p.separator(SWITCH_TOPS[0] - 6);
@@ -233,14 +239,13 @@ pub fn paint(pixmap: &mut Pixmap, transform: Transform, look: &Look, tiles_only:
     }
     for i in 0..3 {
         let hot = look.hot == Hot::Tile(i);
-        p.glass(
+        p.tile(
             (
                 tile_left(i),
                 TILES_TOP,
                 tile_left(i) + TILE_WIDTH,
                 TILES_TOP + TILE_HEIGHT,
             ),
-            11.0,
             hot,
             hot && look.pressed,
             look.tiles[i],
@@ -403,9 +408,9 @@ impl Painter<'_> {
         );
     }
 
-    /// A pane of frosted glass: a light, cool fill brighter at the top and a thin bright edge. `active` tints it
-    /// icy blue and gives it a glow.
-    fn glass(&mut self, (l, t, r, b): Box4, radius: f32, hot: bool, pressed: bool, active: bool) {
+    /// A Windows 11 control's face: a faint fill and a hairline edge a little brighter along the top, lifting
+    /// under the mouse and sinking when pressed. `accent` fills it with ice instead.
+    fn control(&mut self, (l, t, r, b): Box4, radius: f32, hot: bool, pressed: bool, accent: bool) {
         let (l, t, r, b) = (
             l as f32 + 0.5,
             t as f32 + 0.5,
@@ -413,178 +418,192 @@ impl Painter<'_> {
             b as f32 - 0.5,
         );
         let shape = || round_rect(l, t, r, b, radius);
-        if active {
-            // Glow: a few widening, fading outlines.
-            for (grow, alpha) in [(4.0, 0.06), (2.5, 0.10), (1.2, 0.16)] {
-                self.stroke(shape(), &solid(ICE, alpha), grow * 2.0);
-            }
+        if accent {
+            let fill = if pressed {
+                solid(ICE, 0.80)
+            } else if hot {
+                gradient(
+                    (0.0, t),
+                    (0.0, b),
+                    &[(0.0, ICE_LIGHT, 1.0), (1.0, ICE, 1.0)],
+                )
+            } else {
+                solid(ICE, 1.0)
+            };
+            self.fill(shape(), &fill);
+            self.stroke(
+                shape(),
+                &gradient(
+                    (0.0, t),
+                    (0.0, b),
+                    &[
+                        (0.0, FROST, 0.16),
+                        (0.9, FROST, 0.0),
+                        (1.0, (0, 0, 0), 0.25),
+                    ],
+                ),
+                1.0,
+            );
+        } else {
+            let alpha = if pressed {
+                0.035
+            } else if hot {
+                0.10
+            } else {
+                0.065
+            };
+            self.fill(shape(), &solid(FROST, alpha));
+            self.stroke(
+                shape(),
+                &gradient(
+                    (0.0, t),
+                    (0.0, b),
+                    &[
+                        (0.0, FROST, 0.11),
+                        (1.0, FROST, if pressed { 0.05 } else { 0.07 }),
+                    ],
+                ),
+                1.0,
+            );
         }
-        let lift = if pressed {
-            -0.03
-        } else if hot {
-            0.05
-        } else {
-            0.0
-        };
-        let fill = if active {
-            gradient(
-                (0.0, t),
-                (0.0, b),
-                &[(0.0, ICE, 0.42 + lift), (1.0, ICE, 0.22 + lift)],
-            )
-        } else {
-            gradient(
-                (0.0, t),
-                (0.0, b),
-                &[(0.0, FROST, 0.11 + lift), (1.0, FROST, 0.04 + lift)],
-            )
-        };
-        self.fill(shape(), &fill);
-        // The edge: brighter along the top, as if lit from above.
-        let edge = if active {
-            gradient(
-                (0.0, t),
-                (0.0, b),
-                &[(0.0, ICE_LIGHT, 0.95), (1.0, ICE, 0.55)],
-            )
-        } else {
-            gradient(
-                (0.0, t),
-                (0.0, b),
-                &[
-                    (0.0, FROST, 0.26 + lift * 2.0),
-                    (1.0, FROST, 0.08 + lift * 2.0),
-                ],
-            )
-        };
-        self.stroke(shape(), &edge, 1.0);
     }
 
-    fn slider(&mut self, top: i32, ratio: f32, hot: bool) {
+    fn button(&mut self, b: Box4, hot: bool, pressed: bool, active: bool) {
+        self.control(b, 5.0, hot, pressed, active);
+    }
+
+    /// A tile: a card, outlined in ice and faintly tinted when it is on.
+    fn tile(&mut self, (l, t, r, b): Box4, hot: bool, pressed: bool, on: bool) {
+        self.control((l, t, r, b), 8.0, hot, pressed, false);
+        if on {
+            let (l, t, r, b) = (
+                l as f32 + 0.75,
+                t as f32 + 0.75,
+                r as f32 - 0.75,
+                b as f32 - 0.75,
+            );
+            self.fill(round_rect(l, t, r, b, 7.5), &solid(ICE, 0.12));
+            self.stroke(round_rect(l, t, r, b, 7.5), &solid(ICE, 0.95), 1.5);
+        }
+    }
+
+    /// A Windows 11 slider: a thin rail filled in ice up to a round thumb whose ice centre grows under the mouse
+    /// and shrinks while held.
+    fn slider(&mut self, top: i32, ratio: f32, hot: bool, pressed: bool) {
         let (l, r) = (MARGIN_X as f32, (MARGIN_X + TRACK_WIDTH) as f32);
         let y = top as f32 + TRACK_CENTER;
         let x = l + ratio.clamp(0.0, 1.0) * (r - l);
-        // The groove, then the filled part: ice catching the light.
-        self.fill(
-            round_rect(l, y - 2.5, r, y + 2.5, 2.5),
-            &solid(FROST, if hot { 0.16 } else { 0.11 }),
-        );
+        self.fill(round_rect(l, y - 2.0, r, y + 2.0, 2.0), &solid(FROST, 0.24));
         if x > l + 1.0 {
-            self.fill(round_rect(l, y - 4.5, x, y + 4.5, 4.5), &solid(ICE, 0.14));
-            self.fill(
-                round_rect(l, y - 2.5, x, y + 2.5, 2.5),
-                &gradient(
-                    (l, 0.0),
-                    (r, 0.0),
-                    &[(0.0, ICE, 1.0), (1.0, ICE_LIGHT, 1.0)],
-                ),
-            );
+            self.fill(round_rect(l, y - 2.0, x, y + 2.0, 2.0), &solid(ICE, 1.0));
         }
-        // The thumb: a snowball with a halo when the mouse is on it.
-        let radius = THUMB_SIZE as f32 / 2.0 + if hot { 1.5 } else { 0.0 };
-        if hot {
-            self.circle(x, y, radius + 6.0, &solid(ICE, 0.16));
-        }
-        self.circle(x, y + 1.0, radius + 0.5, &solid((0, 0, 0), 0.25));
-        self.circle(
-            x,
-            y,
-            radius,
-            &gradient(
-                (0.0, y - radius),
-                (0.0, y + radius),
-                &[(0.0, FROST, 1.0), (1.0, (0xD8, 0xEC, 0xFF), 1.0)],
-            ),
-        );
+        let outer = THUMB_SIZE as f32 / 2.0 + 2.0;
+        self.circle(x, y + 1.0, outer, &solid((0, 0, 0), 0.25));
+        self.circle(x, y, outer, &solid((0x2B, 0x3B, 0x52), 1.0));
         self.stroke(
-            PathBuilder::from_circle(x, y, radius - 0.5),
-            &solid(ICE_LIGHT, 0.9),
+            PathBuilder::from_circle(x, y, outer - 0.5),
+            &gradient(
+                (0.0, y - outer),
+                (0.0, y + outer),
+                &[(0.0, FROST, 0.20), (1.0, FROST, 0.06)],
+            ),
             1.0,
         );
-    }
-
-    fn switch(&mut self, top: i32, on: bool, hot: bool) {
-        let (l, t, r, b) = switch_box(top);
-        let (l, t, r, b) = (l as f32, t as f32, r as f32, b as f32);
-        let radius = (b - t) / 2.0;
-        let pill = || round_rect(l, t, r, b, radius);
-        if on {
-            self.stroke(pill(), &solid(ICE, 0.12), 6.0);
-            self.fill(
-                pill(),
-                &gradient(
-                    (l, 0.0),
-                    (r, 0.0),
-                    &[(0.0, ICE, 1.0), (1.0, ICE_LIGHT, 1.0)],
-                ),
-            );
+        let inner = if pressed {
+            4.5
+        } else if hot {
+            7.0
         } else {
-            self.fill(pill(), &solid(FROST, if hot { 0.14 } else { 0.08 }));
-            self.stroke(pill(), &solid(FROST, if hot { 0.40 } else { 0.28 }), 1.0);
-        }
-        let knob = radius - 3.0 + if hot { 1.0 } else { 0.0 };
-        let cx = if on { r - radius } else { l + radius };
-        let cy = t + radius;
-        self.circle(cx, cy + 0.8, knob, &solid((0, 0, 0), 0.22));
-        let knob_color = if on { FROST } else { (0xC8, 0xD6, 0xE8) };
-        self.circle(cx, cy, knob, &solid(knob_color, 1.0));
+            5.5
+        };
+        self.circle(x, y, inner, &solid(if hot { ICE_LIGHT } else { ICE }, 1.0));
     }
 
-    /// The frame rate: one pane split into four, the selected part lit.
+    /// A Windows 11 toggle: outlined when off, filled with ice when on; its knob grows under the mouse.
+    fn switch(&mut self, top: i32, on: bool, hot: bool, pressed: bool) {
+        let (_, _, r, _) = switch_box(top);
+        let (w, h) = (40.0, 20.0);
+        let r = r as f32;
+        let l = r - w;
+        let t = (top + SWITCH_ROW_HEIGHT / 2) as f32 - h / 2.0;
+        let b = t + h;
+        let knob = if pressed {
+            6.5
+        } else if hot {
+            7.0
+        } else {
+            6.0
+        };
+        if on {
+            self.fill(
+                round_rect(l, t, r, b, h / 2.0),
+                &solid(if hot { ICE_LIGHT } else { ICE }, 1.0),
+            );
+            self.circle(r - h / 2.0, t + h / 2.0, knob, &solid(ON_ICE_TEXT, 1.0));
+        } else {
+            self.fill(
+                round_rect(l, t, r, b, h / 2.0),
+                &solid(FROST, if hot { 0.08 } else { 0.03 }),
+            );
+            self.stroke(
+                round_rect(l + 0.5, t + 0.5, r - 0.5, b - 0.5, h / 2.0 - 0.5),
+                &solid(FROST, 0.62),
+                1.0,
+            );
+            self.circle(l + h / 2.0, t + h / 2.0, knob, &solid(TEXT, 0.85));
+        }
+    }
+
+    /// The frame rate: one control split into four, the selected part filled with ice.
     fn fps(&mut self, look: &Look) {
         let (l, t, _, b) = fps_segment(0);
         let (_, _, r, _) = fps_segment(3);
-        self.glass((l, t, r, b), 9.0, false, false, false);
+        self.control((l, t, r, b), 6.0, false, false, false);
         if let Hot::Fps(i) = look.hot {
             if i != look.fps {
                 let (sl, st, sr, sb) = fps_segment(i);
-                let alpha = if look.pressed { 0.04 } else { 0.08 };
+                let alpha = if look.pressed { 0.03 } else { 0.07 };
                 self.fill(
                     round_rect(
                         sl as f32 + 3.0,
                         st as f32 + 3.0,
                         sr as f32 - 3.0,
                         sb as f32 - 3.0,
-                        6.0,
+                        4.0,
                     ),
                     &solid(FROST, alpha),
                 );
             }
         }
-        // Thin dividers between parts that are not lit.
+        // Thin dividers between parts that are not selected.
         for i in 1..4 {
             if i != look.fps && i != look.fps + 1 {
                 let x = fps_segment(i).0 as f32;
                 self.fill(
-                    Rect::from_ltrb(x - 0.5, t as f32 + 10.0, x + 0.5, b as f32 - 10.0)
+                    Rect::from_ltrb(x - 0.5, t as f32 + 11.0, x + 0.5, b as f32 - 11.0)
                         .map(PathBuilder::from_rect),
-                    &solid(FROST, 0.12),
+                    &solid(FROST, 0.10),
                 );
             }
         }
         let (sl, st, sr, sb) = fps_segment(look.fps);
-        let (sl, st, sr, sb) = (
-            sl as f32 + 3.0,
-            st as f32 + 3.0,
-            sr as f32 - 3.0,
-            sb as f32 - 3.0,
-        );
-        self.stroke(round_rect(sl, st, sr, sb, 6.0), &solid(ICE, 0.18), 4.0);
-        self.fill(
-            round_rect(sl, st, sr, sb, 6.0),
-            &gradient(
-                (0.0, st),
-                (0.0, sb),
-                &[(0.0, ICE_LIGHT, 0.95), (1.0, ICE, 0.95)],
-            ),
-        );
+        self.control((sl + 3, st + 3, sr - 3, sb - 3), 4.0, false, false, true);
+    }
+}
+
+/// The text colour on button `i` (Pause, Stop, Clear, update): dark on ice.
+pub fn button_text(look: &Look, i: usize) -> Rgb {
+    if look.buttons_active[i] {
+        ON_ICE_TEXT
+    } else {
+        BUTTON_TEXT
     }
 }
 
 /// The text colour on the frame rate segment `i`.
 pub fn fps_text(look: &Look, i: usize) -> Rgb {
     if i == look.fps {
-        (0x0B, 0x1A, 0x2E)
+        ON_ICE_TEXT
     } else {
         BUTTON_TEXT
     }
