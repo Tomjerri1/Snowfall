@@ -216,7 +216,7 @@ fn update(tag: &str) -> Result<Outcome, String> {
 fn unpack(archive: &[u8], name: &str, work: &Path) -> Result<(), String> {
     let tgz = work.join(name);
     std::fs::write(&tgz, archive).map_err(|e| e.to_string())?;
-    let status = Command::new("tar")
+    let status = Command::new(super::system_tool("tar"))
         .arg("-xzf")
         .arg(&tgz)
         .arg("-C")
@@ -293,7 +293,7 @@ fn swap_bundle(new_bundle: &Path, bundle: &Path) -> Result<(), String> {
     let staged = dir.join(format!(".Snowfall.app.update-{id:016x}"));
     let old = dir.join(format!(".Snowfall.app.old-{id:016x}"));
     // `cp -pR` keeps modes, times and symlinks, and so the bundle's code signature.
-    let copied = Command::new("cp")
+    let copied = Command::new(super::system_tool("cp"))
         .arg("-pR")
         .arg(new_bundle)
         .arg(&staged)
