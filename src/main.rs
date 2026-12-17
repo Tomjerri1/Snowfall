@@ -27,6 +27,9 @@ use sys::{Backend, PlatformBackend, ScreenBounds};
 const DRAG_STOP_AFTER: Duration = Duration::from_millis(12);
 /// Cursor speed (px/s) below which the cursor dragging a window counts as resting.
 const DRAG_CURSOR_STILL: f32 = 30.0;
+/// How long the cursor must rest before the dragged window counts as stopping: a mouse reports its position less
+/// often than a fast display draws (125 Hz against 144), so a single unchanged reading is no stop.
+const DRAG_CURSOR_REST: Duration = Duration::from_millis(20);
 /// Time constant (s) with which a stopped window's tracked speed drops to zero.
 const DRAG_STOP_FADE: f32 = 0.004;
 /// How often the display refresh rate is re-read in the "Auto" frame-rate mode.
@@ -175,6 +178,8 @@ fn main() {
     let mut drag_samples: VecDeque<DragSample> = VecDeque::with_capacity(8);
 
     let mut prev_cursor_pos: Option<(f32, f32)> = None;
+    // Since when the cursor has been resting, while it is.
+    let mut cursor_rest_since: Option<Instant> = None;
     let mut smoothed_vel: (f32, f32) = (0.0, 0.0);
     let mut last_all_refresh = Instant::now();
     let mut was_dragging = false;
@@ -402,7 +407,14 @@ fn main() {
 
                 // The cursor leads the window it drags by about a frame and is read without delay, so once it
                 // rests the window is stopping too: its speed drops away now rather than a frame or two later.
-                let cursor_still = prev_cursor_pos.is_some() && cvx.hypot(cvy) < DRAG_CURSOR_STILL;
+                let resting = prev_cursor_pos.is_some() && cvx.hypot(cvy) < DRAG_CURSOR_STILL;
+                if !resting {
+                    cursor_rest_since = None;
+                } else if cursor_rest_since.is_none() {
+                    cursor_rest_since = Some(now);
+                }
+                let cursor_still = cursor_rest_since
+                    .is_some_and(|since| now.duration_since(since) >= DRAG_CURSOR_REST);
                 if cursor_still {
                     let fade = (-dt / DRAG_STOP_FADE).exp();
                     smoothed_vel.0 *= fade;
@@ -437,6 +449,7 @@ fn main() {
             if was_dragging {
                 was_dragging = false;
                 smoothed_vel = (0.0, 0.0);
+                cursor_rest_since = None;
             }
 
             let dirty = backend.is_dirty();
