@@ -38,14 +38,10 @@ static SETTINGS_HWND: AtomicUsize = AtomicUsize::new(0);
 
 use crate::ui_skin::{
     self, fps_segment, tile_label, Box4, Hot, Rgb, ACC_HEADER_TOP, CLIENT_HEIGHT, CLIENT_WIDTH,
-    FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, ROW_HEIGHT, SLIDER_TOPS, SWITCH_ROW_HEIGHT,
-    SWITCH_TOPS, TEXT, TILES_TOP, TILE_GAP, TILE_HEIGHT, TILE_WIDTH, TRACK_WIDTH, UPDATE_TOP,
-    VALUE_TEXT,
+    FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, SLIDER_TOPS, SWITCH_ROW_HEIGHT, SWITCH_TOPS,
+    TEXT, TILES_TOP, TILE_GAP, TILE_HEIGHT, TILE_WIDTH, TRACK_WIDTH, UPDATE_TOP, VALUE_TEXT,
 };
 
-const SLIDER1_TOP: i32 = SLIDER_TOPS[0];
-const SLIDER2_TOP: i32 = SLIDER_TOPS[1];
-const SLIDER3_TOP: i32 = SLIDER_TOPS[2];
 const SWITCH1_TOP: i32 = SWITCH_TOPS[0];
 const SWITCH2_TOP: i32 = SWITCH_TOPS[1];
 const SWITCH3_TOP: i32 = SWITCH_TOPS[2];
@@ -597,18 +593,13 @@ fn update_btn_rect() -> RECT {
 }
 
 fn hit_test_slider(x: i32, y: i32) -> Option<SliderKind> {
-    if (MARGIN_X - GRAB..=MARGIN_X + TRACK_WIDTH + GRAB).contains(&x) {
-        if (SLIDER1_TOP..SLIDER1_TOP + ROW_HEIGHT).contains(&y) {
-            return Some(SliderKind::Intensity);
-        }
-        if (SLIDER2_TOP..SLIDER2_TOP + ROW_HEIGHT).contains(&y) {
-            return Some(SliderKind::Opacity);
-        }
-        if (SLIDER3_TOP..SLIDER3_TOP + ROW_HEIGHT).contains(&y) {
-            return Some(SliderKind::Strength);
-        }
-    }
-    None
+    ui_skin::slider_at(x, y).map(|i| {
+        [
+            SliderKind::Intensity,
+            SliderKind::Opacity,
+            SliderKind::Strength,
+        ][i]
+    })
 }
 
 /// Where the thumb of `slider` is drawn, in the 100% layout.
@@ -1142,12 +1133,14 @@ mod tests {
     #[test]
     fn a_slider_is_taken_by_the_edge_of_its_thumb() {
         use crate::ui_skin::THUMB_SIZE;
-        let y = SLIDER2_TOP + 32;
+        let y = SLIDER_TOPS[1] + 32;
         // The thumb at either end sticks out half its size past the track.
         assert!(hit_test_slider(MARGIN_X + TRACK_WIDTH + THUMB_SIZE / 2, y).is_some());
         assert!(hit_test_slider(MARGIN_X - THUMB_SIZE / 2, y).is_some());
         // A few pixels past the thumb's edge is no longer the thumb.
-        assert!(hit_test_slider(MARGIN_X + TRACK_WIDTH + THUMB_SIZE / 2 + 3, y).is_none());
+        assert!(hit_test_slider(MARGIN_X + TRACK_WIDTH + THUMB_SIZE / 2 + 5, y).is_none());
+        // Nor is the label above the track.
+        assert!(hit_test_slider(MARGIN_X + 40, SLIDER_TOPS[1] + 12).is_none());
         let state = AppState::new();
         state.opacity.store(100, Ordering::Relaxed);
         assert_eq!(thumb_x(&state, SliderKind::Opacity), MARGIN_X + TRACK_WIDTH);

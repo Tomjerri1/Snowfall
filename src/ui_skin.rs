@@ -16,13 +16,13 @@ pub const CLIENT_HEIGHT: i32 = 570;
 pub const MARGIN_X: i32 = 20;
 pub const TRACK_WIDTH: i32 = 300;
 pub const SLIDER_TOPS: [i32; 3] = [12, 66, 120];
-pub const ROW_HEIGHT: i32 = 50;
 /// The slider track's centre line, below a row's top.
 pub const TRACK_CENTER: f32 = 35.0;
 pub const THUMB_SIZE: i32 = 16;
 /// How far from the track's ends, and from the thumb's centre, a press still takes the slider: the thumb sticks out
-/// half its size past the track at either end. One pixel more than the thumb covers, for rounding at odd scalings.
-pub const GRAB: i32 = THUMB_SIZE / 2 + 1;
+/// half its size past the track at either end, and its ring two pixels more. One pixel more than that, for rounding
+/// at odd scalings.
+pub const GRAB: i32 = THUMB_SIZE / 2 + 3;
 pub const ACC_HEADER_TOP: i32 = 185;
 pub const TILES_TOP: i32 = 210;
 pub const TILE_WIDTH: i32 = 90;
@@ -113,15 +113,22 @@ pub enum Hot {
     Button(usize),
 }
 
+/// The slider whose track or thumb is at (`x`, `y`): within `GRAB` of the track's ends and of its centre line, as
+/// far as the thumb reaches, not over the label above it.
+pub fn slider_at(x: i32, y: i32) -> Option<usize> {
+    if !(MARGIN_X - GRAB..=MARGIN_X + TRACK_WIDTH + GRAB).contains(&x) {
+        return None;
+    }
+    SLIDER_TOPS.iter().position(|&top| {
+        let center = top + TRACK_CENTER as i32;
+        (center - GRAB..=center + GRAB).contains(&y)
+    })
+}
+
 /// The control at (`x`, `y`) in the 100% layout.
 pub fn hot_at(x: i32, y: i32) -> Hot {
-    if (MARGIN_X - GRAB..=MARGIN_X + TRACK_WIDTH + GRAB).contains(&x) {
-        if let Some(i) = SLIDER_TOPS
-            .iter()
-            .position(|&top| (top..top + ROW_HEIGHT).contains(&y))
-        {
-            return Hot::Slider(i);
-        }
+    if let Some(i) = slider_at(x, y) {
+        return Hot::Slider(i);
     }
     for i in 0..3 {
         if inside(
@@ -521,38 +528,97 @@ impl Painter<'_> {
         self.circle(x, y, inner, &solid(if hot { ICE_LIGHT } else { ICE }, 1.0));
     }
 
-    /// A Windows 11 toggle: outlined when off, filled with ice when on; its knob grows under the mouse.
+    /// A toggle that freezes when on: a pane of frosted ice with a few frost streaks and a snowflake on its white
+    /// knob. Off, it is dark with a plain grey knob. Under the mouse the knob grows a little.
     fn switch(&mut self, top: i32, on: bool, hot: bool, pressed: bool) {
         let (_, _, r, _) = switch_box(top);
-        let (w, h) = (40.0, 20.0);
+        let (w, h) = (42.0, 22.0);
         let r = r as f32;
         let l = r - w;
         let t = (top + SWITCH_ROW_HEIGHT / 2) as f32 - h / 2.0;
         let b = t + h;
-        let knob = if pressed {
-            6.5
-        } else if hot {
-            7.0
-        } else {
-            6.0
-        };
+        let pill = || round_rect(l, t, r, b, h / 2.0);
+        let knob = h / 2.0 - 2.5
+            + if pressed {
+                0.5
+            } else if hot {
+                1.0
+            } else {
+                0.0
+            };
+        let cy = t + h / 2.0;
         if on {
-            self.fill(
-                round_rect(l, t, r, b, h / 2.0),
-                &solid(if hot { ICE_LIGHT } else { ICE }, 1.0),
+            // A cold glow around the ice.
+            self.stroke(
+                pill(),
+                &solid(ICE_LIGHT, if hot { 0.22 } else { 0.14 }),
+                5.0,
             );
-            self.circle(r - h / 2.0, t + h / 2.0, knob, &solid(ON_ICE_TEXT, 1.0));
-        } else {
             self.fill(
-                round_rect(l, t, r, b, h / 2.0),
-                &solid(FROST, if hot { 0.08 } else { 0.03 }),
+                pill(),
+                &gradient(
+                    (l, t),
+                    (r, b),
+                    &[
+                        (0.0, FROST, 0.92),
+                        (0.55, ICE_LIGHT, 0.95),
+                        (1.0, ICE, 0.95),
+                    ],
+                ),
             );
+            // Frost streaks across the ice.
+            for (x0, len) in [(l + 6.0, 9.0), (l + 13.0, 6.0), (l + 19.0, 4.0)] {
+                let mut pb = PathBuilder::new();
+                pb.move_to(x0, b - 4.0);
+                pb.line_to(x0 + len * 0.7, b - 4.0 - len);
+                self.stroke(pb.finish(), &solid(FROST, 0.75), 1.0);
+            }
             self.stroke(
                 round_rect(l + 0.5, t + 0.5, r - 0.5, b - 0.5, h / 2.0 - 0.5),
-                &solid(FROST, 0.62),
+                &solid(FROST, 0.9),
                 1.0,
             );
-            self.circle(l + h / 2.0, t + h / 2.0, knob, &solid(TEXT, 0.85));
+            let cx = r - h / 2.0;
+            self.circle(cx, cy + 0.8, knob, &solid((0, 0, 0), 0.20));
+            self.circle(cx, cy, knob, &solid(FROST, 1.0));
+            self.snowflake(cx, cy, knob - 2.5, &solid(ICE, 1.0));
+        } else {
+            self.fill(pill(), &solid((0x08, 0x0D, 0x18), 0.55));
+            self.fill(pill(), &solid(FROST, if hot { 0.07 } else { 0.03 }));
+            self.stroke(
+                round_rect(l + 0.5, t + 0.5, r - 0.5, b - 0.5, h / 2.0 - 0.5),
+                &solid(FROST, if hot { 0.45 } else { 0.32 }),
+                1.0,
+            );
+            let cx = l + h / 2.0;
+            self.circle(cx, cy, knob, &solid((0x8A, 0x9B, 0xB2), 1.0));
+        }
+    }
+
+    /// A six-armed snowflake of radius `radius`.
+    fn snowflake(&mut self, cx: f32, cy: f32, radius: f32, paint: &Paint) {
+        let mut pb = PathBuilder::new();
+        for k in 0..6 {
+            let a = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
+            let (dx, dy) = (a.cos(), a.sin());
+            pb.move_to(cx, cy);
+            pb.line_to(cx + dx * radius, cy + dy * radius);
+            // A small fork two thirds of the way out.
+            let (fx, fy) = (cx + dx * radius * 0.62, cy + dy * radius * 0.62);
+            for turn in [0.6_f32, -0.6] {
+                let (sx, sy) = ((a + turn).cos(), (a + turn).sin());
+                pb.move_to(fx, fy);
+                pb.line_to(fx + sx * radius * 0.38, fy + sy * radius * 0.38);
+            }
+        }
+        let stroke = Stroke {
+            width: 1.1,
+            line_cap: tiny_skia::LineCap::Round,
+            ..Stroke::default()
+        };
+        if let Some(path) = pb.finish() {
+            self.pixmap
+                .stroke_path(&path, paint, &stroke, self.transform, None);
         }
     }
 

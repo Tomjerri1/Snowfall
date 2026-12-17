@@ -13,9 +13,9 @@ use tiny_skia::{Pixmap, Transform};
 
 use crate::ui_skin::{
     self, fps_segment, inside, tile_label, tile_left, Hot, Rgb, ACC_HEADER_TOP, CLEAR_BUTTON,
-    FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, PAUSE_BUTTON, ROW_HEIGHT, SLIDER_TOPS,
-    STOP_BUTTON, SWITCH_ROW_HEIGHT, SWITCH_TOPS, TEXT, TILES_TOP, TILE_HEIGHT, TILE_WIDTH,
-    TRACK_WIDTH, UPDATE_BUTTON, UPDATE_TOP, VALUE_TEXT,
+    FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, PAUSE_BUTTON, SLIDER_TOPS, STOP_BUTTON,
+    SWITCH_ROW_HEIGHT, SWITCH_TOPS, TEXT, TILES_TOP, TILE_HEIGHT, TILE_WIDTH, TRACK_WIDTH,
+    UPDATE_BUTTON, UPDATE_TOP, VALUE_TEXT,
 };
 pub use crate::ui_skin::{CLIENT_HEIGHT, CLIENT_WIDTH};
 
@@ -454,10 +454,8 @@ impl SettingsView {
     pub fn press(&mut self, state: &Arc<AppState>, actions: &Actions, x: i32, y: i32) -> bool {
         self.pressed = true;
         self.hot = ui_skin::hot_at(x, y);
-        if (MARGIN_X - GRAB..=MARGIN_X + TRACK_WIDTH + GRAB).contains(&x) {
-            let slider = SLIDER_TOPS
-                .iter()
-                .position(|&top| (top..top + ROW_HEIGHT).contains(&y))
+        {
+            let slider = ui_skin::slider_at(x, y)
                 .map(|i| [Slider::Intensity, Slider::Opacity, Slider::Strength][i]);
             if let Some(slider) = slider {
                 // Grabbed by the thumb, the value moves with the mouse from where it is; pressed elsewhere on the
