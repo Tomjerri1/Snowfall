@@ -19,8 +19,8 @@ const ROW_HEIGHT: i32 = 55;
 const TRACK_HEIGHT: i32 = 6;
 const THUMB_SIZE: i32 = 16;
 /// How far from the track's ends, and from the thumb's centre, a press still takes the slider: the thumb sticks out
-/// half its size past the track at either end.
-const GRAB: i32 = THUMB_SIZE / 2 + 4;
+/// half its size past the track at either end. One pixel more than the thumb covers, for rounding at odd scalings.
+const GRAB: i32 = THUMB_SIZE / 2 + 1;
 const ACC_HEADER_TOP: i32 = 210;
 const TILES_TOP: i32 = 235;
 const TILE_WIDTH: i32 = 90;

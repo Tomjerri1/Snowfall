@@ -44,8 +44,8 @@ const ROW_HEIGHT: i32 = 55;
 const TRACK_HEIGHT: i32 = 6;
 const THUMB_SIZE: i32 = 16;
 /// How far from the track's ends, and from the thumb's centre, a press still takes the slider: the thumb sticks out
-/// half its size past the track at either end.
-const GRAB: i32 = THUMB_SIZE / 2 + 4;
+/// half its size past the track at either end. One pixel more than the thumb covers, for rounding at odd scalings.
+const GRAB: i32 = THUMB_SIZE / 2 + 1;
 
 const ACC_HEADER_TOP: i32 = 210;
 const TILES_TOP: i32 = 235;
@@ -1445,7 +1445,8 @@ mod tests {
         // The thumb at either end sticks out half its size past the track.
         assert!(hit_test_slider(MARGIN_X + TRACK_WIDTH + THUMB_SIZE / 2, y).is_some());
         assert!(hit_test_slider(MARGIN_X - THUMB_SIZE / 2, y).is_some());
-        assert!(hit_test_slider(MARGIN_X + TRACK_WIDTH + 30, y).is_none());
+        // A few pixels past the thumb's edge is no longer the thumb.
+        assert!(hit_test_slider(MARGIN_X + TRACK_WIDTH + THUMB_SIZE / 2 + 3, y).is_none());
         let state = AppState::new();
         state.opacity.store(100, Ordering::Relaxed);
         assert_eq!(thumb_x(&state, SliderKind::Opacity), MARGIN_X + TRACK_WIDTH);
