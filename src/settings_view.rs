@@ -543,10 +543,8 @@ fn click(state: &Arc<AppState>, actions: &Actions, x: i32, y: i32) -> bool {
             }
         }
     }
-    if (MARGIN_X..=MARGIN_X + TRACK_WIDTH).contains(&x) {
-        let row = SWITCH_TOPS
-            .iter()
-            .position(|&top| (top..=top + SWITCH_ROW_HEIGHT).contains(&y));
+    {
+        let row = ui_skin::switch_at(x, y);
         match row {
             Some(0) => flip(&state.height_limit),
             Some(1) => flip(&state.mouse_flakes),
@@ -735,7 +733,14 @@ mod tests {
         assert!(view.press(&state, &actions, tile_left(2) + 10, TILES_TOP + 10));
         assert!(state.acc_ground.load(Ordering::Relaxed));
         let before = AUTOSTART.load(Ordering::Relaxed);
-        assert!(view.press(&state, &actions, MARGIN_X + 10, SWITCH_TOPS[2] + 10));
+        // The label is only text; the switch itself turns it on or off.
+        assert!(!view.press(&state, &actions, MARGIN_X + 10, SWITCH_TOPS[2] + 17));
+        assert!(view.press(
+            &state,
+            &actions,
+            MARGIN_X + TRACK_WIDTH - 10,
+            SWITCH_TOPS[2] + 17
+        ));
         assert_ne!(AUTOSTART.load(Ordering::Relaxed), before);
         let (l, t, ..) = fps_segment(2);
         assert!(view.press(&state, &actions, l + 5, t + 5));

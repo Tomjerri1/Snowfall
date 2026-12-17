@@ -30,7 +30,7 @@ pub const TILE_HEIGHT: i32 = 66;
 pub const TILE_GAP: i32 = 15;
 pub const SWITCH_TOPS: [i32; 3] = [290, 335, 380];
 pub const SWITCH_ROW_HEIGHT: i32 = 35;
-pub const SWITCH_WIDTH: i32 = 44;
+pub const SWITCH_WIDTH: i32 = 42;
 pub const SWITCH_HEIGHT: i32 = 22;
 pub const FPS_TOP: i32 = 430;
 pub const FPS_LEFT: i32 = 120;
@@ -59,6 +59,15 @@ pub fn fps_segment(i: usize) -> Box4 {
 }
 
 /// The switch of row `top`.
+/// The switch whose pill is at (`x`, `y`), with a couple of pixels around it. Its label is only text, as in
+/// Windows 11 and macOS.
+pub fn switch_at(x: i32, y: i32) -> Option<usize> {
+    SWITCH_TOPS.iter().position(|&top| {
+        let (l, t, r, b) = switch_box(top);
+        inside((l - 2, t - 2, r + 2, b + 2), x, y)
+    })
+}
+
 fn switch_box(top: i32) -> Box4 {
     let r = MARGIN_X + TRACK_WIDTH;
     let t = top + (SWITCH_ROW_HEIGHT - SWITCH_HEIGHT) / 2;
@@ -93,6 +102,8 @@ const SKY_BOTTOM: Rgb = (0x0B, 0x10, 0x1C);
 const ICE: Rgb = (0x6C, 0xBE, 0xFF);
 const ICE_LIGHT: Rgb = (0xB4, 0xE6, 0xFF);
 const FROST: Rgb = (0xFF, 0xFF, 0xFF);
+/// The knob of a frozen switch: the deep blue of thick ice.
+const DEEP_ICE: Rgb = (0x2A, 0x78, 0xC8);
 
 /// The background's top colour, for the title bar to match it (Windows 11).
 #[cfg_attr(unix, allow(dead_code))]
@@ -144,13 +155,8 @@ pub fn hot_at(x: i32, y: i32) -> Hot {
             return Hot::Tile(i);
         }
     }
-    if (MARGIN_X..=MARGIN_X + TRACK_WIDTH).contains(&x) {
-        if let Some(i) = SWITCH_TOPS
-            .iter()
-            .position(|&top| (top..=top + SWITCH_ROW_HEIGHT).contains(&y))
-        {
-            return Hot::Switch(i);
-        }
+    if let Some(i) = switch_at(x, y) {
+        return Hot::Switch(i);
     }
     for i in 0..4 {
         if inside(fps_segment(i), x, y) {
@@ -528,15 +534,11 @@ impl Painter<'_> {
         self.circle(x, y, inner, &solid(if hot { ICE_LIGHT } else { ICE }, 1.0));
     }
 
-    /// A toggle that freezes when on: a pane of frosted ice with a few frost streaks and a snowflake on its white
-    /// knob. Off, it is dark with a plain grey knob. Under the mouse the knob grows a little.
+    /// A toggle that freezes when on: a pane of frosted ice with a few frost streaks and a knob of deep ice. Off, it is dark with a plain grey knob. Under the mouse the knob grows a little.
     fn switch(&mut self, top: i32, on: bool, hot: bool, pressed: bool) {
-        let (_, _, r, _) = switch_box(top);
-        let (w, h) = (42.0, 22.0);
-        let r = r as f32;
-        let l = r - w;
-        let t = (top + SWITCH_ROW_HEIGHT / 2) as f32 - h / 2.0;
-        let b = t + h;
+        let (l, t, r, b) = switch_box(top);
+        let (l, t, r, b) = (l as f32, t as f32, r as f32, b as f32);
+        let h = b - t;
         let pill = || round_rect(l, t, r, b, h / 2.0);
         let knob = h / 2.0 - 2.5
             + if pressed {
@@ -579,9 +581,8 @@ impl Painter<'_> {
                 1.0,
             );
             let cx = r - h / 2.0;
-            self.circle(cx, cy + 0.8, knob, &solid((0, 0, 0), 0.20));
-            self.circle(cx, cy, knob, &solid(FROST, 1.0));
-            self.snowflake(cx, cy, knob - 2.5, &solid(ICE, 1.0));
+            self.circle(cx, cy + 0.8, knob, &solid((0, 0, 0), 0.25));
+            self.circle(cx, cy, knob, &solid(DEEP_ICE, 1.0));
         } else {
             self.fill(pill(), &solid((0x08, 0x0D, 0x18), 0.55));
             self.fill(pill(), &solid(FROST, if hot { 0.07 } else { 0.03 }));
@@ -592,33 +593,6 @@ impl Painter<'_> {
             );
             let cx = l + h / 2.0;
             self.circle(cx, cy, knob, &solid((0x8A, 0x9B, 0xB2), 1.0));
-        }
-    }
-
-    /// A six-armed snowflake of radius `radius`.
-    fn snowflake(&mut self, cx: f32, cy: f32, radius: f32, paint: &Paint) {
-        let mut pb = PathBuilder::new();
-        for k in 0..6 {
-            let a = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
-            let (dx, dy) = (a.cos(), a.sin());
-            pb.move_to(cx, cy);
-            pb.line_to(cx + dx * radius, cy + dy * radius);
-            // A small fork two thirds of the way out.
-            let (fx, fy) = (cx + dx * radius * 0.62, cy + dy * radius * 0.62);
-            for turn in [0.6_f32, -0.6] {
-                let (sx, sy) = ((a + turn).cos(), (a + turn).sin());
-                pb.move_to(fx, fy);
-                pb.line_to(fx + sx * radius * 0.38, fy + sy * radius * 0.38);
-            }
-        }
-        let stroke = Stroke {
-            width: 1.1,
-            line_cap: tiny_skia::LineCap::Round,
-            ..Stroke::default()
-        };
-        if let Some(path) = pb.finish() {
-            self.pixmap
-                .stroke_path(&path, paint, &stroke, self.transform, None);
         }
     }
 
@@ -697,7 +671,12 @@ mod tests {
             Hot::Slider(1)
         );
         assert_eq!(hot_at(tile_left(2) + 10, TILES_TOP + 10), Hot::Tile(2));
-        assert_eq!(hot_at(MARGIN_X + 10, SWITCH_TOPS[2] + 10), Hot::Switch(2));
+        assert_eq!(
+            hot_at(MARGIN_X + TRACK_WIDTH - 10, SWITCH_TOPS[2] + 17),
+            Hot::Switch(2)
+        );
+        // A switch's label is only text.
+        assert_eq!(hot_at(MARGIN_X + 10, SWITCH_TOPS[2] + 17), Hot::None);
         let (l, t, ..) = fps_segment(3);
         assert_eq!(hot_at(l + 5, t + 5), Hot::Fps(3));
         assert_eq!(

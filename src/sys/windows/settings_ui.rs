@@ -42,9 +42,6 @@ use crate::ui_skin::{
     TEXT, TILES_TOP, TILE_GAP, TILE_HEIGHT, TILE_WIDTH, TRACK_WIDTH, UPDATE_TOP, VALUE_TEXT,
 };
 
-const SWITCH1_TOP: i32 = SWITCH_TOPS[0];
-const SWITCH2_TOP: i32 = SWITCH_TOPS[1];
-const SWITCH3_TOP: i32 = SWITCH_TOPS[2];
 /// The mouse left the window, after `TrackMouseEvent` asked (in the Controls feature of the `windows` crate).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -1035,21 +1032,22 @@ fn handle_click(state: &Arc<AppState>, x: i32, y: i32) -> bool {
     }
 
     // Check switches
-    if (MARGIN_X..=MARGIN_X + TRACK_WIDTH).contains(&x) {
-        if (SWITCH1_TOP..=SWITCH1_TOP + SWITCH_ROW_HEIGHT).contains(&y) {
+    match ui_skin::switch_at(x, y) {
+        Some(0) => {
             let cur = state.height_limit.load(Ordering::Relaxed);
             state.height_limit.store(!cur, Ordering::Relaxed);
             return true;
         }
-        if (SWITCH2_TOP..=SWITCH2_TOP + SWITCH_ROW_HEIGHT).contains(&y) {
+        Some(1) => {
             let cur = state.mouse_flakes.load(Ordering::Relaxed);
             state.mouse_flakes.store(!cur, Ordering::Relaxed);
             return true;
         }
-        if (SWITCH3_TOP..=SWITCH3_TOP + SWITCH_ROW_HEIGHT).contains(&y) {
+        Some(_) => {
             super::autostart::set_enabled(!super::autostart::is_enabled());
             return true;
         }
+        None => {}
     }
 
     // Check frame rate buttons
