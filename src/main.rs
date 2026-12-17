@@ -723,7 +723,13 @@ fn main() {
         } else if is_dragging || follow_display {
             // One frame per display refresh. A manual frame rate still renders drags smoothly, capped at 144 fps.
             let synced = backend.wait_vsync();
-            let max_fps = if follow_display { refresh_hz } else { 144 };
+            // Without a vsync wait the refresh rate may be only a guess (60 where the backend cannot tell): a drag
+            // is still let up to 144 fps, as in a manual frame rate.
+            let max_fps = match (follow_display, synced || !is_dragging) {
+                (true, true) => refresh_hz,
+                (true, false) => refresh_hz.max(144),
+                (false, _) => 144,
+            };
             let min_frame_duration = Duration::from_secs_f64(1.0 / max_fps.max(1) as f64);
             let frame_time = now.elapsed();
             // After a successful vsync wait in "Auto" the frame is already paced; sleeping more would skip refreshes.
