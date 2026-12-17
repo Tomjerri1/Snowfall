@@ -95,6 +95,11 @@ impl MouseView {
     }
 }
 
+/// Height of the title bar over `view`, the window's full-size content view, in points.
+fn title_height(window: &NSWindow, view: &NSView) -> f64 {
+    (view.frame().size.height - window.contentLayoutRect().size.height).max(0.0)
+}
+
 fn macos_actions() -> Actions {
     Actions {
         autostart: crate::sys::unix_autostart::is_enabled,
@@ -151,6 +156,12 @@ impl SettingsWindow {
         let view = MouseView::new(mtm, content);
         view.setWantsLayer(true);
         window.setContentView(Some(&view));
+        // The content size is the whole window's now: make room for the title bar above the layout.
+        let title = title_height(&window, &view);
+        window.setContentSize(NSSize::new(
+            CLIENT_WIDTH as f64,
+            CLIENT_HEIGHT as f64 + title,
+        ));
 
         Ok(Self {
             mtm,
@@ -166,10 +177,10 @@ impl SettingsWindow {
         })
     }
 
-    /// Height of the system title bar the view lies under, in points.
+    /// Height of the system title bar the view lies under, in points: with a full-size content view the view
+    /// fills the window, and `contentLayoutRect` is the part of it the title bar leaves free.
     fn title_height(&self) -> f64 {
-        let frame = self.window.frame();
-        (frame.size.height - self.window.contentRectForFrameRect(frame).size.height).max(0.0)
+        title_height(&self.window, &self.view)
     }
 
     fn visible(&self) -> bool {
@@ -195,7 +206,7 @@ impl SettingsWindow {
                 self.fit = fit;
                 self.window.setContentSize(NSSize::new(
                     (CLIENT_WIDTH as f64 * fit).round(),
-                    (CLIENT_HEIGHT as f64 * fit).round(),
+                    (CLIENT_HEIGHT as f64 * fit).round() + title,
                 ));
             }
             let frame = self.window.frame();
