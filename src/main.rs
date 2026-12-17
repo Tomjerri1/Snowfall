@@ -333,6 +333,12 @@ fn main() {
         };
 
         if is_dragging {
+            // Grabbing a window raises it: take the windows' order afresh as the drag starts, or a window raised
+            // over another would count as covered by it, and the snow on its now visible columns would fall.
+            if !was_dragging {
+                cached_windows = backend.snapshot();
+                last_snapshot_time = Instant::now();
+            }
             if let Some(new_rect) = backend.read_rect(moving_hwnd) {
                 let cur_x = new_rect.left as f32;
                 let cur_y = new_rect.top as f32;
