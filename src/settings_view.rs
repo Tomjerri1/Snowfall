@@ -257,6 +257,50 @@ impl SettingsView {
             || state.acc_ground.load(Ordering::Relaxed)
     }
 
+    /// The window with a title bar on top, for a window that draws under its system title bar (macOS): a band
+    /// `title` points tall, `width` points wide, at `points` pixels per point, then the content at `scale`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn render_with_title(
+        &self,
+        state: &AppState,
+        actions: &Actions,
+        (scale, points): (f32, f32),
+        (width, title): (f32, f32),
+        time: f32,
+    ) -> Option<Pixmap> {
+        let content = self.render(state, actions, scale, time)?;
+        let band = (title * points).round() as u32;
+        let mut pixmap = Pixmap::new(content.width(), band + content.height())?;
+        ui_skin::paint_title(
+            &mut pixmap,
+            Transform::from_scale(points, points),
+            (width, title),
+            None,
+        );
+        pixmap.draw_pixmap(
+            0,
+            band as i32,
+            content.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        // The title, centred as macOS sets it.
+        let mut c = Canvas {
+            pixmap: &mut pixmap,
+            scale: points,
+        };
+        c.text(
+            self.fonts.regular.as_ref(),
+            "Snowfall Settings",
+            13.0,
+            (0xC8, 0xD6, 0xE8),
+            Align::Center,
+            (0, 0, width.round() as i32, title.round() as i32),
+        );
+        Some(pixmap)
+    }
+
     /// The window's content at `scale` (pixels per 100% pixel), as opaque premultiplied RGBA.
     pub fn render(
         &self,
@@ -672,6 +716,28 @@ mod tests {
         };
         assert_eq!(lit(&without), 0);
         assert!(lit(&with) > 30);
+    }
+
+    #[test]
+    fn a_title_bar_is_drawn_above_the_content() {
+        let view = SettingsView::new(Fonts::load());
+        let state = AppState::new();
+        // macOS: 2 pixels per point, a 28 point title bar.
+        let content = view.render(&state, &actions(), 2.0, 0.0).unwrap();
+        let titled = view
+            .render_with_title(&state, &actions(), (2.0, 2.0), (340.0, 28.0), 0.0)
+            .unwrap();
+        assert_eq!(titled.width(), content.width());
+        assert_eq!(titled.height(), content.height() + 56);
+        // The content sits below the band, unchanged.
+        let row = |p: &Pixmap, y: u32| {
+            p.data()[(y * p.width() * 4) as usize..][..(p.width() * 4) as usize].to_vec()
+        };
+        assert_eq!(row(&titled, 56 + 40), row(&content, 40));
+        assert!(titled.pixels().iter().all(|px| px.alpha() == 255));
+        if std::env::var_os("SNOWFALL_PREVIEW").is_some() {
+            titled.save_png("macos-preview.png").unwrap();
+        }
     }
 
     #[test]

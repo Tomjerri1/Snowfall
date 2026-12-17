@@ -10,7 +10,7 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSEvent, NSFloatingWindowLevel, NSResponder, NSScreen,
-    NSView, NSWindow, NSWindowStyleMask,
+    NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
@@ -130,7 +130,9 @@ impl SettingsWindow {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc::<NSWindow>(),
                 content,
-                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+                NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
             )
@@ -138,6 +140,10 @@ impl SettingsWindow {
         // SAFETY: the window is owned here; the close button only orders it out.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(ns_string!("Snowfall Settings"));
+        // The window draws its own wintry title bar under a transparent system one: macOS keeps its buttons and
+        // the dragging, the title is drawn with the rest.
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         // Like the Windows one: above ordinary windows, and still there when another app is active.
         window.setLevel(NSFloatingWindowLevel);
         window.setHidesOnDeactivate(false);
@@ -160,6 +166,12 @@ impl SettingsWindow {
         })
     }
 
+    /// Height of the system title bar the view lies under, in points.
+    fn title_height(&self) -> f64 {
+        let frame = self.window.frame();
+        (frame.size.height - self.window.contentRectForFrameRect(frame).size.height).max(0.0)
+    }
+
     fn visible(&self) -> bool {
         self.window.isVisible()
     }
@@ -175,7 +187,7 @@ impl SettingsWindow {
             let area = screen.visibleFrame();
             // With "Larger Text" a small screen has fewer points than the layout needs (a MacBook Air: 1024 x 640):
             // shrink it to fit between the menu bar and the Dock, title bar included.
-            let title = self.window.frame().size.height - self.view.frame().size.height;
+            let title = self.title_height();
             let fit = ((area.size.width - 24.0) / CLIENT_WIDTH as f64)
                 .min((area.size.height - 24.0 - title) / CLIENT_HEIGHT as f64)
                 .clamp(0.4, 1.0);
@@ -206,15 +218,17 @@ impl SettingsWindow {
             self.settings.release();
             return;
         }
+        let title = self.title_height();
         for event in events {
             match event {
-                // The view is in points; the layout is in points at full size.
+                // The view is in points from the window's top, title bar included; the layout is in points at full
+                // size below it.
                 Mouse::Down(x, y) => {
                     self.dirty |= self.settings.press(
                         state,
                         &self.actions,
                         (x / self.fit).round() as i32,
-                        (y / self.fit).round() as i32,
+                        ((y - title) / self.fit).round() as i32,
                     )
                 }
                 Mouse::Dragged(x) => {
@@ -229,11 +243,11 @@ impl SettingsWindow {
             .view
             .convertPoint_fromView(self.window.mouseLocationOutsideOfEventStream(), None);
         let size = self.view.frame().size;
-        let over = (0.0..=size.width).contains(&p.x) && (0.0..=size.height).contains(&p.y);
+        let over = (0.0..=size.width).contains(&p.x) && (title..=size.height).contains(&p.y);
         self.dirty |= self.settings.hover(over.then(|| {
             (
                 (p.x / self.fit).round() as i32,
-                (p.y / self.fit).round() as i32,
+                ((p.y - title) / self.fit).round() as i32,
             )
         }));
 
@@ -256,10 +270,12 @@ impl SettingsWindow {
     }
 
     fn draw(&mut self, state: &AppState) {
-        let Some(pixmap) = self.settings.render(
+        let width = self.view.frame().size.width as f32;
+        let Some(pixmap) = self.settings.render_with_title(
             state,
             &self.actions,
-            (self.scale * self.fit) as f32,
+            ((self.scale * self.fit) as f32, self.scale as f32),
+            (width, self.title_height() as f32),
             animation_time(),
         ) else {
             return;
