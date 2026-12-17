@@ -189,7 +189,7 @@ jobs:
           rm -- *.sha256
           lines=$(wc -l < SHA256SUMS)
           if [ "$lines" -ne 8 ]; then echo "::error::expected 8 checksums, got $lines"; exit 1; fi
-          sha256sum -c SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
       # The app's updater installs a download only with a valid signature from this key: the Windows installer,
       # the Linux archive, deb and AppImage, and the macOS archive and app. Signing happens here, in a job that runs
       # no third-party actions, so nothing else ever sees the key. What is signed is each file's name (which holds
