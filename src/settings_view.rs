@@ -18,6 +18,9 @@ const SLIDER_TOPS: [i32; 3] = [15, 80, 145];
 const ROW_HEIGHT: i32 = 55;
 const TRACK_HEIGHT: i32 = 6;
 const THUMB_SIZE: i32 = 16;
+/// How far from the track's ends, and from the thumb's centre, a press still takes the slider: the thumb sticks out
+/// half its size past the track at either end. One pixel more than the thumb covers, for rounding at odd scalings.
+const GRAB: i32 = THUMB_SIZE / 2 + 1;
 const ACC_HEADER_TOP: i32 = 210;
 const TILES_TOP: i32 = 235;
 const TILE_WIDTH: i32 = 90;
@@ -304,7 +307,8 @@ impl Canvas<'_> {
 /// State of the settings window: the slider being dragged and the fonts.
 pub struct SettingsView {
     fonts: Fonts,
-    dragging: Option<Slider>,
+    /// The slider being dragged, and how far the thumb's centre was from the mouse when it was grabbed.
+    dragging: Option<(Slider, i32)>,
 }
 
 impl SettingsView {
@@ -596,14 +600,20 @@ impl SettingsView {
 
     /// The left button went down at (`x`, `y`) in the 100% layout. Returns whether anything changed.
     pub fn press(&mut self, state: &Arc<AppState>, actions: &Actions, x: i32, y: i32) -> bool {
-        if (MARGIN_X..=MARGIN_X + TRACK_WIDTH).contains(&x) {
+        if (MARGIN_X - GRAB..=MARGIN_X + TRACK_WIDTH + GRAB).contains(&x) {
             let slider = SLIDER_TOPS
                 .iter()
                 .position(|&top| (top..top + ROW_HEIGHT).contains(&y))
                 .map(|i| [Slider::Intensity, Slider::Opacity, Slider::Strength][i]);
             if let Some(slider) = slider {
-                self.dragging = Some(slider);
-                set_slider(state, slider, x);
+                // Grabbed by the thumb, the value moves with the mouse from where it is; pressed elsewhere on the
+                // track, it jumps there.
+                let thumb = thumb_x(state, slider);
+                let on_thumb = (x - thumb).abs() <= GRAB;
+                self.dragging = Some((slider, if on_thumb { thumb - x } else { 0 }));
+                if !on_thumb {
+                    set_slider(state, slider, x);
+                }
                 return true;
             }
         }
@@ -613,8 +623,8 @@ impl SettingsView {
     /// The mouse moved to `x` (100% layout) with the button down. Returns whether anything changed.
     pub fn drag(&mut self, state: &AppState, x: i32) -> bool {
         match self.dragging {
-            Some(slider) => {
-                set_slider(state, slider, x);
+            Some((slider, offset)) => {
+                set_slider(state, slider, x + offset);
                 true
             }
             None => false,
@@ -652,6 +662,17 @@ const UPDATE_BUTTON: (i32, i32, i32, i32) = (180, UPDATE_TOP, 320, UPDATE_TOP + 
 
 fn inside((l, t, r, b): (i32, i32, i32, i32), x: i32, y: i32) -> bool {
     x >= l && x <= r && y >= t && y <= b
+}
+
+/// Where the thumb of `slider` is drawn, in the 100% layout.
+fn thumb_x(state: &AppState, slider: Slider) -> i32 {
+    let (min, max, value) = match slider {
+        Slider::Intensity => (50.0, 3000.0, state.target_flakes.load(Ordering::Relaxed)),
+        Slider::Opacity => (10.0, 100.0, state.opacity.load(Ordering::Relaxed)),
+        Slider::Strength => (25.0, 200.0, state.strength.load(Ordering::Relaxed)),
+    };
+    let ratio = ((value as f32 - min) / (max - min)).clamp(0.0, 1.0);
+    (MARGIN_X as f32 + ratio * TRACK_WIDTH as f32).round() as i32
 }
 
 fn set_slider(state: &AppState, slider: Slider, x: i32) {
@@ -825,6 +846,28 @@ mod tests {
         };
         assert_eq!(lit(&without), 0);
         assert!(lit(&with) > 30);
+    }
+
+    #[test]
+    fn a_slider_is_taken_by_the_edge_of_its_thumb_without_a_jump() {
+        let state = Arc::new(AppState::new());
+        let actions = actions();
+        let mut view = SettingsView::new(Fonts {
+            regular: None,
+            bold: None,
+        });
+        // Opacity at 100%: the thumb's right half sticks out past the track's end.
+        state.opacity.store(100, Ordering::Relaxed);
+        let y = SLIDER_TOPS[1] + 32;
+        assert!(view.press(&state, &actions, MARGIN_X + TRACK_WIDTH + 7, y));
+        assert_eq!(state.opacity.load(Ordering::Relaxed), 100);
+        // Moved 30 px left, it follows the mouse from where it was (30 px = 9%).
+        assert!(view.drag(&state, MARGIN_X + TRACK_WIDTH + 7 - 30));
+        assert_eq!(state.opacity.load(Ordering::Relaxed), 91);
+        view.release();
+        // Pressed on the track away from the thumb, it jumps there.
+        assert!(view.press(&state, &actions, MARGIN_X, y));
+        assert_eq!(state.opacity.load(Ordering::Relaxed), 10);
     }
 
     #[test]

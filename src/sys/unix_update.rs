@@ -328,6 +328,7 @@ fn relaunch_after_exit(exe: &Path, pid: u32) -> std::io::Result<()> {
         .arg(r#"i=0; while kill -0 "$1" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; exec "$0""#)
         .arg(exe)
         .arg(pid.to_string())
+        .env(crate::update::RELAUNCHED_ENV, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -476,7 +477,16 @@ mod tests {
         let root = scratch("relaunch");
         let marker = root.join("started");
         let exe = root.join("fake-snowfall");
-        std::fs::write(&exe, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        // Writes the marker only once it is all there, so the check below never reads half of it.
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\nprintf '%s' \"${}\" > '{m}.tmp' && mv '{m}.tmp' '{m}'\n",
+                crate::update::RELAUNCHED_ENV,
+                m = marker.display()
+            ),
+        )
+        .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut old = Command::new("sleep").arg("1").spawn().unwrap();
 
@@ -492,6 +502,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(marker.exists(), "not started after the old process exited");
+        // Told it is the relaunch, so it waits for the old copy's instance lock.
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "1");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
