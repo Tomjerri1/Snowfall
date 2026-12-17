@@ -72,14 +72,27 @@ fn main() {
 
     // A second copy (started again by hand, or by autostart next to a running one) would draw its own snow over the
     // first one's and add a second tray icon, so it quits. `--dump` only reports and may run alongside.
+    // Started after an in-place update, the old copy may still be shutting down past the helper's wait: give it
+    // time to let go of the lock rather than quit and leave no Snowfall running.
+    let wait_for_lock = if std::env::var_os(update::RELAUNCHED_ENV).is_some() {
+        Duration::from_secs(30)
+    } else {
+        Duration::ZERO
+    };
     let _instance = if dump_mode {
         None
     } else {
-        match config::claim_instance() {
-            Some(lock) => Some(lock),
-            None => {
-                eprintln!("snowfall: already running");
-                return;
+        let started = Instant::now();
+        loop {
+            match config::claim_instance() {
+                Some(lock) => break Some(lock),
+                None if started.elapsed() < wait_for_lock => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                None => {
+                    eprintln!("snowfall: already running");
+                    return;
+                }
             }
         }
     };
