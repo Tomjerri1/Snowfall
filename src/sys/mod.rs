@@ -26,6 +26,38 @@ mod unix_update;
 #[cfg(any(unix, test))]
 mod unix_autostart;
 
+/// A system tool to run. On macOS it is named by its fixed path, so a program of the same name earlier in `PATH`
+/// is never run in its place; on Linux the tools' places differ between distributions (NixOS has no `/usr/bin`),
+/// so `PATH` finds them.
+#[cfg(unix)]
+pub fn system_tool(name: &'static str) -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        match name {
+            "cp" => "/bin/cp",
+            "curl" => "/usr/bin/curl",
+            "open" => "/usr/bin/open",
+            "tar" => "/usr/bin/tar",
+            "uname" => "/usr/bin/uname",
+            _ => name,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        name
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn the_macos_tools_are_where_they_are_named() {
+    for name in ["cp", "curl", "open", "tar", "uname"] {
+        let path = system_tool(name);
+        assert!(path.starts_with('/'), "{name}");
+        assert!(std::path::Path::new(path).is_file(), "{path}");
+    }
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 mod x11;
 #[cfg(all(unix, not(target_os = "macos")))]
