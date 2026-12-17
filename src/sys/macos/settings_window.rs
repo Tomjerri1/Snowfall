@@ -224,6 +224,19 @@ impl SettingsWindow {
             }
         }
 
+        // The control under the mouse, asked each frame rather than tracked with events.
+        let p = self
+            .view
+            .convertPoint_fromView(self.window.mouseLocationOutsideOfEventStream(), None);
+        let size = self.view.frame().size;
+        let over = (0.0..=size.width).contains(&p.x) && (0.0..=size.height).contains(&p.y);
+        self.dirty |= self.settings.hover(over.then(|| {
+            (
+                (p.x / self.fit).round() as i32,
+                (p.y / self.fit).round() as i32,
+            )
+        }));
+
         let scale = self.window.backingScaleFactor();
         if scale != self.scale {
             self.scale = scale;

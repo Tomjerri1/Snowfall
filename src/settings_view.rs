@@ -9,47 +9,17 @@ use crate::update;
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform};
+use tiny_skia::{Pixmap, Transform};
 
-// The layout, in pixels at 100% scaling: the same numbers as the Windows settings window.
-const MARGIN_X: i32 = 20;
-const TRACK_WIDTH: i32 = 300;
-const SLIDER_TOPS: [i32; 3] = [15, 80, 145];
-const ROW_HEIGHT: i32 = 55;
-const TRACK_HEIGHT: i32 = 6;
-const THUMB_SIZE: i32 = 16;
-/// How far from the track's ends, and from the thumb's centre, a press still takes the slider: the thumb sticks out
-/// half its size past the track at either end. One pixel more than the thumb covers, for rounding at odd scalings.
-const GRAB: i32 = THUMB_SIZE / 2 + 1;
-const ACC_HEADER_TOP: i32 = 210;
-const TILES_TOP: i32 = 235;
-const TILE_WIDTH: i32 = 90;
-const TILE_HEIGHT: i32 = 66;
-const TILE_GAP: i32 = 15;
-const SWITCH_TOPS: [i32; 3] = [315, 360, 405];
-const SWITCH_ROW_HEIGHT: i32 = 35;
-const SWITCH_WIDTH: i32 = 44;
-const SWITCH_HEIGHT: i32 = 22;
-const FPS_TOP: i32 = 455;
-const BUTTON_TOP: i32 = 510;
-const UPDATE_TOP: i32 = 560;
-/// Size of the window's content at 100% scaling.
-pub const CLIENT_WIDTH: i32 = 340;
-pub const CLIENT_HEIGHT: i32 = 615;
+use crate::ui_skin::{
+    self, fps_segment, inside, tile_label, tile_left, Hot, Rgb, ACC_HEADER_TOP, CLEAR_BUTTON,
+    FPS_TOP, GRAB, HEADING_TEXT, MARGIN_X, MUTED_TEXT, PAUSE_BUTTON, SLIDER_TOPS, STOP_BUTTON,
+    SWITCH_ROW_HEIGHT, SWITCH_TOPS, TEXT, TILES_TOP, TILE_HEIGHT, TILE_WIDTH, TRACK_WIDTH,
+    UPDATE_BUTTON, UPDATE_TOP, VALUE_TEXT,
+};
+pub use crate::ui_skin::{CLIENT_HEIGHT, CLIENT_WIDTH};
 
 const RELEASES_URL: &str = "https://github.com/Tomjerri1/Snowfall/releases/latest";
-
-type Rgb = (u8, u8, u8);
-const BACKGROUND: Rgb = (0x20, 0x21, 0x24);
-const TEXT: Rgb = (0xDE, 0xDE, 0xDE);
-const DIM_TEXT: Rgb = (0x84, 0x80, 0x7C);
-const MUTED: Rgb = (0x82, 0x84, 0x8A);
-const WHITE: Rgb = (0xFF, 0xFF, 0xFF);
-const ACCENT: Rgb = (0x78, 0xAA, 0xFF);
-const TRACK: Rgb = (0x46, 0x48, 0x4E);
-const BUTTON: Rgb = (0x41, 0x3D, 0x3A);
-const ACTIVE_BUTTON: Rgb = (0x42, 0x84, 0xF4);
-const TILE: Rgb = (0x2D, 0x2E, 0x32);
 
 /// What the settings window needs from the OS.
 pub struct Actions {
@@ -177,64 +147,6 @@ struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
-    fn transform(&self) -> Transform {
-        Transform::from_scale(self.scale, self.scale)
-    }
-
-    fn fill(&mut self, path: Option<tiny_skia::Path>, color: Rgb) {
-        let Some(path) = path else { return };
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(color.0, color.1, color.2, 255);
-        let transform = self.transform();
-        self.pixmap
-            .fill_path(&path, &paint, FillRule::Winding, transform, None);
-    }
-
-    fn stroke(&mut self, path: Option<tiny_skia::Path>, color: Rgb, width: f32) {
-        let Some(path) = path else { return };
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(color.0, color.1, color.2, 255);
-        let stroke = tiny_skia::Stroke {
-            width,
-            ..Default::default()
-        };
-        let transform = self.transform();
-        self.pixmap
-            .stroke_path(&path, &paint, &stroke, transform, None);
-    }
-
-    fn rect(&mut self, l: i32, t: i32, r: i32, b: i32, color: Rgb) {
-        let rect = Rect::from_ltrb(l as f32, t as f32, r as f32, b as f32);
-        self.fill(rect.map(PathBuilder::from_rect), color);
-    }
-
-    fn round_rect(
-        &mut self,
-        l: f32,
-        t: f32,
-        r: f32,
-        b: f32,
-        radius: f32,
-    ) -> Option<tiny_skia::Path> {
-        let radius = radius.min((r - l) / 2.0).min((b - t) / 2.0);
-        let mut pb = PathBuilder::new();
-        pb.move_to(l + radius, t);
-        pb.line_to(r - radius, t);
-        pb.quad_to(r, t, r, t + radius);
-        pb.line_to(r, b - radius);
-        pb.quad_to(r, b, r - radius, b);
-        pb.line_to(l + radius, b);
-        pb.quad_to(l, b, l, b - radius);
-        pb.line_to(l, t + radius);
-        pb.quad_to(l, t, l + radius, t);
-        pb.close();
-        pb.finish()
-    }
-
-    fn circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgb) {
-        self.fill(PathBuilder::from_circle(cx, cy, radius), color);
-    }
-
     /// One line of `text` in the box (l, t, r, b), centred vertically, like GDI's `DT_SINGLELINE | DT_VCENTER`.
     /// `size` is the font's cell height at 100%, like the height passed to `CreateFontW`.
     #[allow(clippy::too_many_arguments)]
@@ -309,6 +221,9 @@ pub struct SettingsView {
     fonts: Fonts,
     /// The slider being dragged, and how far the thumb's centre was from the mouse when it was grabbed.
     dragging: Option<(Slider, i32)>,
+    /// The control under the mouse, and whether the button is down on it.
+    hot: Hot,
+    pressed: bool,
 }
 
 impl SettingsView {
@@ -316,7 +231,22 @@ impl SettingsView {
         Self {
             fonts,
             dragging: None,
+            hot: Hot::None,
+            pressed: false,
         }
+    }
+
+    /// The mouse is at `pos` in the 100% layout, or outside the window (`None`). Returns whether the window should
+    /// be redrawn. While a slider is dragged, it stays the one lit.
+    pub fn hover(&mut self, pos: Option<(i32, i32)>) -> bool {
+        let hot = match (self.dragging, pos) {
+            (Some((slider, _)), _) => Hot::Slider(slider as usize),
+            (None, Some((x, y))) => ui_skin::hot_at(x, y),
+            (None, None) => Hot::None,
+        };
+        let changed = hot != self.hot;
+        self.hot = hot;
+        changed
     }
 
     /// Whether the tiles' snowfall is running, so the window should be redrawn about 15 times a second.
@@ -338,12 +268,18 @@ impl SettingsView {
         let width = (CLIENT_WIDTH as f32 * scale).round() as u32;
         let height = (CLIENT_HEIGHT as f32 * scale).round() as u32;
         let mut pixmap = Pixmap::new(width, height)?;
-        pixmap.fill(tiny_skia::Color::from_rgba8(
-            BACKGROUND.0,
-            BACKGROUND.1,
-            BACKGROUND.2,
-            255,
-        ));
+        let transform = Transform::from_scale(scale, scale);
+        let look = ui_skin::look(state, (actions.autostart)(), self.hot, self.pressed);
+        ui_skin::paint(&mut pixmap, transform, &look, false);
+        for (i, kind) in [TileKind::Windows, TileKind::Dock, TileKind::Ground]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(icon) = icon_pixmap(kind, look.tiles[i], scale, time) {
+                ui_skin::tile_icon(&mut pixmap, transform, i, &icon);
+            }
+        }
+
         let mut c = Canvas {
             pixmap: &mut pixmap,
             scale,
@@ -352,19 +288,17 @@ impl SettingsView {
         let bold = self.fonts.bold.as_ref().or(regular);
 
         // Sliders.
-        let flakes = state.target_flakes.load(Ordering::Relaxed) as f32;
-        let opacity = state.opacity.load(Ordering::Relaxed) as f32;
-        let strength = state.strength.load(Ordering::Relaxed) as f32;
-        let sliders = [
-            (
-                "Intensity",
-                ((flakes - 50.0) * 100.0 / 2950.0).round(),
-                (50.0, 3000.0, flakes),
-            ),
-            ("Opacity", opacity, (10.0, 100.0, opacity)),
-            ("Strength", strength, (25.0, 200.0, strength)),
+        let flakes = state.target_flakes.load(Ordering::Relaxed);
+        let values = [
+            ((flakes as f32 - 50.0) * 100.0 / 2950.0).round() as usize,
+            state.opacity.load(Ordering::Relaxed),
+            state.strength.load(Ordering::Relaxed),
         ];
-        for ((title, percent, (min, max, value)), top) in sliders.into_iter().zip(SLIDER_TOPS) {
+        for ((title, value), top) in ["Intensity", "Opacity", "Strength"]
+            .into_iter()
+            .zip(values)
+            .zip(SLIDER_TOPS)
+        {
             c.text(
                 regular,
                 title,
@@ -373,51 +307,22 @@ impl SettingsView {
                 Align::Left,
                 (MARGIN_X, top + 5, MARGIN_X + 150, top + 25),
             );
-            let value_text = format!("{}%", percent as usize);
             c.text(
                 regular,
-                &value_text,
+                &format!("{value}%"),
                 15.0,
-                DIM_TEXT,
+                VALUE_TEXT,
                 Align::Right,
                 (MARGIN_X + 150, top + 5, MARGIN_X + TRACK_WIDTH, top + 25),
-            );
-            let track_y = (top + 32) as f32;
-            let (left, right) = (MARGIN_X as f32, (MARGIN_X + TRACK_WIDTH) as f32);
-            let track = c.round_rect(
-                left,
-                track_y,
-                right,
-                track_y + TRACK_HEIGHT as f32,
-                TRACK_HEIGHT as f32 / 2.0,
-            );
-            c.fill(track, TRACK);
-            let ratio = ((value - min) / (max - min)).clamp(0.0, 1.0);
-            let thumb_x = left + ratio * TRACK_WIDTH as f32;
-            if thumb_x > left {
-                let fill = c.round_rect(
-                    left,
-                    track_y,
-                    thumb_x,
-                    track_y + TRACK_HEIGHT as f32,
-                    TRACK_HEIGHT as f32 / 2.0,
-                );
-                c.fill(fill, ACCENT);
-            }
-            c.circle(
-                thumb_x,
-                track_y + TRACK_HEIGHT as f32 / 2.0,
-                THUMB_SIZE as f32 / 2.0,
-                WHITE,
             );
         }
 
         // Accumulate tiles.
         c.text(
             bold,
-            "Accumulate",
-            15.0,
-            TEXT,
+            ui_skin::HEADING,
+            14.0,
+            HEADING_TEXT,
             Align::Left,
             (
                 MARGIN_X,
@@ -426,65 +331,22 @@ impl SettingsView {
                 ACC_HEADER_TOP + 20,
             ),
         );
-        let tiles = [
-            (
-                "Windows",
-                TileKind::Windows,
-                state.acc_windows.load(Ordering::Relaxed),
-            ),
-            (
-                "Dock",
-                TileKind::Dock,
-                state.acc_dock.load(Ordering::Relaxed),
-            ),
-            (
-                "Ground",
-                TileKind::Ground,
-                state.acc_ground.load(Ordering::Relaxed),
-            ),
-        ];
-        for (i, (title, kind, on)) in tiles.into_iter().enumerate() {
-            let left = tile_left(i);
-            let (l, t) = (left as f32, TILES_TOP as f32);
-            let (r, b) = (l + TILE_WIDTH as f32, t + TILE_HEIGHT as f32);
-            let tile = c.round_rect(l + 0.5, t + 0.5, r - 0.5, b - 0.5, 4.0);
-            c.fill(tile.clone(), TILE);
-            c.stroke(tile, if on { ACCENT } else { MUTED }, 1.0);
-            if let Some(icon) = icon_pixmap(kind, on, scale, time) {
-                c.pixmap.draw_pixmap(
-                    ((left + 25) as f32 * scale).round() as i32,
-                    ((TILES_TOP + 6) as f32 * scale).round() as i32,
-                    icon.as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
-                );
-            }
+        for (i, title) in ["Windows", "Dock", "Ground"].into_iter().enumerate() {
             c.text(
                 regular,
                 title,
                 15.0,
-                if on { WHITE } else { MUTED },
+                ui_skin::tile_text(&look, i),
                 Align::Center,
-                (
-                    left + 5,
-                    TILES_TOP + 36,
-                    left + TILE_WIDTH - 5,
-                    TILES_TOP + TILE_HEIGHT - 4,
-                ),
+                tile_label(i),
             );
         }
 
         // Switches.
-        let switches = [
-            ("Height limit", state.height_limit.load(Ordering::Relaxed)),
-            (
-                "Mouse pushes snow",
-                state.mouse_flakes.load(Ordering::Relaxed),
-            ),
-            ("Autostart", (actions.autostart)()),
-        ];
-        for ((title, on), top) in switches.into_iter().zip(SWITCH_TOPS) {
+        for (title, top) in ["Height limit", "Mouse pushes snow", "Autostart"]
+            .into_iter()
+            .zip(SWITCH_TOPS)
+        {
             c.text(
                 regular,
                 title,
@@ -493,24 +355,6 @@ impl SettingsView {
                 Align::Left,
                 (MARGIN_X, top, MARGIN_X + 220, top + SWITCH_ROW_HEIGHT),
             );
-            let right = (MARGIN_X + TRACK_WIDTH) as f32;
-            let left = right - SWITCH_WIDTH as f32;
-            let t = (top + (SWITCH_ROW_HEIGHT - SWITCH_HEIGHT) / 2) as f32;
-            let pill = c.round_rect(
-                left,
-                t,
-                right,
-                t + SWITCH_HEIGHT as f32,
-                SWITCH_HEIGHT as f32 / 2.0,
-            );
-            c.fill(pill, if on { ACCENT } else { TRACK });
-            let knob = (SWITCH_HEIGHT - 4) as f32 / 2.0;
-            let cx = if on {
-                right - 2.0 - knob
-            } else {
-                left + 2.0 + knob
-            };
-            c.circle(cx, t + 2.0 + knob, knob, WHITE);
         }
 
         // Frame rate.
@@ -520,40 +364,43 @@ impl SettingsView {
             15.0,
             TEXT,
             Align::Left,
-            (20, FPS_TOP, 118, FPS_TOP + 40),
+            (MARGIN_X, FPS_TOP, 118, FPS_TOP + ui_skin::CONTROL_HEIGHT),
         );
-        let current = state.target_fps.load(Ordering::Relaxed);
-        for fps in FPS_CHOICES {
-            let (l, t, r, b) = fps_button(fps);
-            c.rect(
-                l,
-                t,
-                r,
-                b,
-                if current == fps {
-                    ACTIVE_BUTTON
-                } else {
-                    BUTTON
-                },
-            );
+        for (i, fps) in FPS_CHOICES.into_iter().enumerate() {
             let label = if fps == FPS_AUTO {
                 "Auto".to_string()
             } else {
                 fps.to_string()
             };
-            c.text(regular, &label, 15.0, WHITE, Align::Center, (l, t, r, b));
+            c.text(
+                regular,
+                &label,
+                15.0,
+                ui_skin::fps_text(&look, i),
+                Align::Center,
+                fps_segment(i),
+            );
         }
 
         // Pause / Stop / Clear.
         let paused = state.paused.load(Ordering::Relaxed);
         let stopped = state.snowfall_stopped.load(Ordering::Relaxed);
-        for (label, (l, t, r, b)) in [
+        for (i, (label, b)) in [
             (if paused { "Resume" } else { "Pause" }, PAUSE_BUTTON),
             (if stopped { "Start" } else { "Stop" }, STOP_BUTTON),
             ("Clear", CLEAR_BUTTON),
-        ] {
-            c.rect(l, t, r, b, BUTTON);
-            c.text(regular, label, 15.0, WHITE, Align::Center, (l, t, r, b));
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            c.text(
+                regular,
+                label,
+                15.0,
+                ui_skin::button_text(&look, i),
+                Align::Center,
+                b,
+            );
         }
 
         // Version and updates.
@@ -561,8 +408,8 @@ impl SettingsView {
         c.text(
             regular,
             &version,
-            15.0,
-            MUTED,
+            13.0,
+            MUTED_TEXT,
             Align::Left,
             (MARGIN_X, UPDATE_TOP, 170, UPDATE_TOP + 17),
         );
@@ -581,29 +428,34 @@ impl SettingsView {
             regular,
             &status,
             12.0,
-            MUTED,
+            MUTED_TEXT,
             Align::Left,
             (MARGIN_X, UPDATE_TOP + 18, 170, UPDATE_TOP + 34),
         );
-        let (l, t, r, b) = UPDATE_BUTTON;
-        c.rect(l, t, r, b, BUTTON);
         let label = match update_state {
             update::STATE_AVAILABLE => "Update now",
             update::STATE_DOWNLOADING => "Downloading...",
             update::STATE_UPDATE_FAILED => "Open download page",
             _ => "Check for updates",
         };
-        c.text(regular, label, 15.0, WHITE, Align::Center, (l, t, r, b));
+        c.text(
+            regular,
+            label,
+            15.0,
+            ui_skin::button_text(&look, 3),
+            Align::Center,
+            UPDATE_BUTTON,
+        );
 
         Some(pixmap)
     }
 
     /// The left button went down at (`x`, `y`) in the 100% layout. Returns whether anything changed.
     pub fn press(&mut self, state: &Arc<AppState>, actions: &Actions, x: i32, y: i32) -> bool {
-        if (MARGIN_X - GRAB..=MARGIN_X + TRACK_WIDTH + GRAB).contains(&x) {
-            let slider = SLIDER_TOPS
-                .iter()
-                .position(|&top| (top..top + ROW_HEIGHT).contains(&y))
+        self.pressed = true;
+        self.hot = ui_skin::hot_at(x, y);
+        {
+            let slider = ui_skin::slider_at(x, y)
                 .map(|i| [Slider::Intensity, Slider::Opacity, Slider::Strength][i]);
             if let Some(slider) = slider {
                 // Grabbed by the thumb, the value moves with the mouse from where it is; pressed elsewhere on the
@@ -634,6 +486,7 @@ impl SettingsView {
     /// The button went up, or the window lost the mouse.
     pub fn release(&mut self) {
         self.dragging = None;
+        self.pressed = false;
     }
 }
 
@@ -645,33 +498,9 @@ fn update_tag(state: &AppState) -> String {
         .unwrap_or_default()
 }
 
-fn tile_left(i: usize) -> i32 {
-    MARGIN_X + i as i32 * (TILE_WIDTH + TILE_GAP)
-}
-
-fn fps_button(fps: usize) -> (i32, i32, i32, i32) {
-    let index = FPS_CHOICES.iter().position(|&f| f == fps).unwrap_or(1) as i32;
-    let x = 120 + index * 52;
-    (x, FPS_TOP, x + 48, FPS_TOP + 40)
-}
-
-const PAUSE_BUTTON: (i32, i32, i32, i32) = (20, BUTTON_TOP, 113, BUTTON_TOP + 40);
-const STOP_BUTTON: (i32, i32, i32, i32) = (123, BUTTON_TOP, 217, BUTTON_TOP + 40);
-const CLEAR_BUTTON: (i32, i32, i32, i32) = (227, BUTTON_TOP, 320, BUTTON_TOP + 40);
-const UPDATE_BUTTON: (i32, i32, i32, i32) = (180, UPDATE_TOP, 320, UPDATE_TOP + 34);
-
-fn inside((l, t, r, b): (i32, i32, i32, i32), x: i32, y: i32) -> bool {
-    x >= l && x <= r && y >= t && y <= b
-}
-
 /// Where the thumb of `slider` is drawn, in the 100% layout.
 fn thumb_x(state: &AppState, slider: Slider) -> i32 {
-    let (min, max, value) = match slider {
-        Slider::Intensity => (50.0, 3000.0, state.target_flakes.load(Ordering::Relaxed)),
-        Slider::Opacity => (10.0, 100.0, state.opacity.load(Ordering::Relaxed)),
-        Slider::Strength => (25.0, 200.0, state.strength.load(Ordering::Relaxed)),
-    };
-    let ratio = ((value as f32 - min) / (max - min)).clamp(0.0, 1.0);
+    let ratio = ui_skin::slider_ratio(state, slider as usize);
     (MARGIN_X as f32 + ratio * TRACK_WIDTH as f32).round() as i32
 }
 
@@ -714,10 +543,8 @@ fn click(state: &Arc<AppState>, actions: &Actions, x: i32, y: i32) -> bool {
             }
         }
     }
-    if (MARGIN_X..=MARGIN_X + TRACK_WIDTH).contains(&x) {
-        let row = SWITCH_TOPS
-            .iter()
-            .position(|&top| (top..=top + SWITCH_ROW_HEIGHT).contains(&y));
+    {
+        let row = ui_skin::switch_at(x, y);
         match row {
             Some(0) => flip(&state.height_limit),
             Some(1) => flip(&state.mouse_flakes),
@@ -730,8 +557,8 @@ fn click(state: &Arc<AppState>, actions: &Actions, x: i32, y: i32) -> bool {
             return true;
         }
     }
-    for fps in FPS_CHOICES {
-        if inside(fps_button(fps), x, y) {
+    for (i, fps) in FPS_CHOICES.into_iter().enumerate() {
+        if inside(fps_segment(i), x, y) {
             state.target_fps.store(fps, Ordering::Relaxed);
             return true;
         }
@@ -811,15 +638,14 @@ mod tests {
                 (pixmap.width(), pixmap.height()),
                 (
                     (340.0 * scale).round() as u32,
-                    (615.0 * scale).round() as u32
+                    (CLIENT_HEIGHT as f32 * scale).round() as u32
                 )
             );
-            // Opaque everywhere, and the controls are drawn: not just the background colour.
+            // Opaque everywhere, and the controls are drawn over the dark background: the snowball thumbs are
+            // near white.
             let pixels = pixmap.data().as_chunks::<4>().0;
             assert!(pixels.iter().all(|px| px[3] == 255));
-            assert!(pixels
-                .iter()
-                .any(|px| px[..3] == [ACCENT.0, ACCENT.1, ACCENT.2]));
+            assert!(pixels.iter().any(|px| px[..3].iter().all(|&c| c > 240)));
         }
     }
 
@@ -839,13 +665,32 @@ mod tests {
         .unwrap();
         // The "Frame rate" label's box: background only without a font, light text with one.
         let lit = |pixmap: &Pixmap| {
-            (FPS_TOP..FPS_TOP + 40)
+            (FPS_TOP..FPS_TOP + ui_skin::CONTROL_HEIGHT)
                 .flat_map(|y| (20..118).map(move |x| (x, y)))
                 .filter(|&(x, y)| pixmap.pixel(x as u32, y as u32).unwrap().red() > 150)
                 .count()
         };
         assert_eq!(lit(&without), 0);
         assert!(lit(&with) > 30);
+    }
+
+    #[test]
+    fn the_mouse_lights_what_it_is_over() {
+        let state = Arc::new(AppState::new());
+        let mut view = SettingsView::new(Fonts {
+            regular: None,
+            bold: None,
+        });
+        assert!(view.hover(Some((tile_left(1) + 10, TILES_TOP + 10))));
+        assert_eq!(view.hot, Hot::Tile(1));
+        assert!(!view.hover(Some((tile_left(1) + 20, TILES_TOP + 20))));
+        // A dragged slider stays lit wherever the mouse goes.
+        view.press(&state, &actions(), MARGIN_X, SLIDER_TOPS[0] + 35);
+        view.hover(Some((5, 600)));
+        assert_eq!(view.hot, Hot::Slider(0));
+        view.release();
+        assert!(view.hover(None));
+        assert_eq!(view.hot, Hot::None);
     }
 
     #[test]
@@ -888,9 +733,16 @@ mod tests {
         assert!(view.press(&state, &actions, tile_left(2) + 10, TILES_TOP + 10));
         assert!(state.acc_ground.load(Ordering::Relaxed));
         let before = AUTOSTART.load(Ordering::Relaxed);
-        assert!(view.press(&state, &actions, MARGIN_X + 10, SWITCH_TOPS[2] + 10));
+        // The label is only text; the switch itself turns it on or off.
+        assert!(!view.press(&state, &actions, MARGIN_X + 10, SWITCH_TOPS[2] + 17));
+        assert!(view.press(
+            &state,
+            &actions,
+            MARGIN_X + TRACK_WIDTH - 10,
+            SWITCH_TOPS[2] + 17
+        ));
         assert_ne!(AUTOSTART.load(Ordering::Relaxed), before);
-        let (l, t, ..) = fps_button(60);
+        let (l, t, ..) = fps_segment(2);
         assert!(view.press(&state, &actions, l + 5, t + 5));
         assert_eq!(state.target_fps.load(Ordering::Relaxed), 60);
         assert!(view.press(&state, &actions, PAUSE_BUTTON.0 + 5, PAUSE_BUTTON.1 + 5));

@@ -12,6 +12,7 @@ mod snow;
 mod settings_view;
 mod sys;
 mod tile_icons;
+mod ui_skin;
 mod update;
 
 use geometry::{Accumulate, Monitor, Segment, WindowInfo};
