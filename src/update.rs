@@ -185,6 +185,10 @@ pub const STATE_UPDATE_FAILED: usize = 6;
 #[cfg_attr(windows, allow(dead_code))]
 pub const STATE_INSTALLER_OPENED: usize = 7;
 
+/// Set for the copy started after an in-place update (Linux, macOS): it waits for the old one to let go of the
+/// instance lock instead of quitting as a second copy.
+pub const RELAUNCHED_ENV: &str = "SNOWFALL_RELAUNCHED";
+
 /// Checks for a newer release on a background thread and records the outcome in `state.update_state`
 /// (and the new tag in `state.update_tag`). `done` runs on that thread when the check has finished.
 pub fn start_check(state: &Arc<AppState>, done: impl FnOnce() + Send + 'static) {
