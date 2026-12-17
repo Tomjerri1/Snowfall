@@ -275,18 +275,18 @@ pub fn paint(pixmap: &mut Pixmap, transform: Transform, look: &Look, tiles_only:
     }
 }
 
-/// Draws Windows' own title bar (the layout's width, `TITLE_HEIGHT` tall, mapped by `transform`): the sky's top, a
-/// little lighter, faintly cracked like a sheet of ice, and the close button, red under the mouse. The title's text
-/// is left to the caller.
-#[cfg_attr(unix, allow(dead_code))]
+/// Draws a title bar `size` (width, height) in the layout's units mapped by `transform`: the sky's top, a little
+/// lighter, faintly cracked like a sheet of ice. With `close` (under the mouse, pressed), the close button Windows'
+/// window draws itself on the right, red under the mouse; macOS keeps its own buttons. The title is left to the
+/// caller.
+#[cfg_attr(all(unix, not(target_os = "macos")), allow(dead_code))]
 pub fn paint_title(
     pixmap: &mut Pixmap,
     transform: Transform,
-    close_hot: bool,
-    close_pressed: bool,
+    (w, h): (f32, f32),
+    close: Option<(bool, bool)>,
 ) {
     let mut p = Painter { pixmap, transform };
-    let (w, h) = (CLIENT_WIDTH as f32, TITLE_HEIGHT as f32);
     let band = Rect::from_ltrb(-1.0, -1.0, w + 1.0, h).map(PathBuilder::from_rect);
     p.fill(
         band,
@@ -302,10 +302,12 @@ pub fn paint_title(
         Rect::from_ltrb(0.0, h - 1.0, w, h).map(PathBuilder::from_rect),
         &solid(FROST, 0.07),
     );
-    let (l, t, r, b) = CLOSE_BOX;
-    let (l, t, r, b) = (l as f32, t as f32, r as f32, b as f32);
-    if close_hot {
-        let red = if close_pressed {
+    let Some((hot, pressed)) = close else {
+        return;
+    };
+    let (l, t, r, b) = (w - 46.0, 0.0, w, h);
+    if hot {
+        let red = if pressed {
             (0xA3, 0x26, 0x1A)
         } else {
             (0xC4, 0x2B, 0x1C)
@@ -321,11 +323,7 @@ pub fn paint_title(
     pb.line_to(cx + arm, cy + arm);
     pb.move_to(cx + arm, cy - arm);
     pb.line_to(cx - arm, cy + arm);
-    p.stroke(
-        pb.finish(),
-        &solid(FROST, if close_hot { 1.0 } else { 0.8 }),
-        1.0,
-    );
+    p.stroke(pb.finish(), &solid(FROST, if hot { 1.0 } else { 0.8 }), 1.0);
 }
 
 /// Draws a tile's icon (from `tile_icons`, at the pixmap's scale) onto its tile.

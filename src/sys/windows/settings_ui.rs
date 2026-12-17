@@ -432,8 +432,8 @@ unsafe extern "system" fn settings_wnd_proc(
                         ui_skin::paint_title(
                             &mut pixmap,
                             title,
-                            data.close_hot,
-                            data.close_pressed,
+                            (CLIENT_WIDTH as f32, TITLE_HEIGHT as f32),
+                            Some((data.close_hot, data.close_pressed)),
                         );
                     }
                     blit_pixmap(mem_dc, pixmap);
