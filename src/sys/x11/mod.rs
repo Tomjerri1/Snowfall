@@ -37,10 +37,17 @@ const KEYSYM_UPPER_Q: u32 = 0x51;
 const MONITOR_CACHE: Duration = Duration::from_secs(1);
 /// The longest wait for a refresh before giving up on it for this frame.
 const VSYNC_TIMEOUT: Duration = Duration::from_millis(50);
+/// After this many waits in a row that ran out, the server is not reporting refreshes (some drivers, VNC, virtual
+/// machines): frames are paced by sleeping for `VSYNC_BACKOFF`, then Present is tried again.
+const VSYNC_MISSES: u32 = 3;
+const VSYNC_BACKOFF: Duration = Duration::from_secs(10);
 
 /// Waiting for display refreshes through the Present extension.
 struct Vsync {
     serial: u32,
+    /// Waits in a row that ran out, and until when Present is left alone after too many.
+    misses: u32,
+    resting_until: Option<Instant>,
 }
 
 /// Subscribes to the overlay's Present completion events, if the server has the extension.
@@ -52,7 +59,11 @@ fn present_vsync(c: &Conn, window: Window) -> Option<Vsync> {
         .ok()?
         .check()
         .ok()?;
-    Some(Vsync { serial: 0 })
+    Some(Vsync {
+        serial: 0,
+        misses: 0,
+        resting_until: None,
+    })
 }
 
 pub struct X11Backend {
@@ -343,6 +354,13 @@ impl Backend for X11Backend {
         let Some(vsync) = &mut self.vsync else {
             return false;
         };
+        // Each wait that runs out costs the frame `VSYNC_TIMEOUT`: after a few, pace by sleeping for a while.
+        if vsync
+            .resting_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return false;
+        }
         vsync.serial = vsync.serial.wrapping_add(1);
         let serial = vsync.serial;
         if self
@@ -358,10 +376,23 @@ impl Backend for X11Backend {
         let deadline = Instant::now() + VSYNC_TIMEOUT;
         while Instant::now() < deadline {
             match self.c.conn.poll_for_event() {
-                Ok(Some(Event::PresentCompleteNotify(ev))) if ev.serial == serial => return true,
+                Ok(Some(Event::PresentCompleteNotify(ev))) if ev.serial == serial => {
+                    if let Some(vsync) = &mut self.vsync {
+                        vsync.misses = 0;
+                        vsync.resting_until = None;
+                    }
+                    return true;
+                }
                 Ok(Some(event)) => self.handle_event(event),
                 Ok(None) => std::thread::sleep(Duration::from_micros(500)),
                 Err(_) => return false,
+            }
+        }
+        if let Some(vsync) = &mut self.vsync {
+            vsync.misses += 1;
+            if vsync.misses >= VSYNC_MISSES {
+                vsync.misses = 0;
+                vsync.resting_until = Some(Instant::now() + VSYNC_BACKOFF);
             }
         }
         false
