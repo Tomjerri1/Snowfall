@@ -1913,6 +1913,13 @@ impl Snow {
             if !extra_left || self.clear_hold_time > 10.0 {
                 self.clear_hold = false;
                 self.refill_from_top = true;
+                // Paused, a flake the gust did not get off a very wide desktop in time would stay frozen where it
+                // is: let it fade out instead (fading goes on while paused).
+                if self.frozen {
+                    for flake in &mut self.flakes {
+                        flake.fade_target = 0.0;
+                    }
+                }
             }
         }
         let hold = self.clear_hold;
@@ -3251,6 +3258,27 @@ mod tests {
             s.update(0.05, &[]);
         }
         assert!(!s.clearing);
+    }
+
+    #[test]
+    fn a_paused_clear_leaves_no_flake_frozen_behind() {
+        let mut s = Snow::new(800.0, 600.0, 100);
+        for _ in 0..40 {
+            s.update(0.05, &[]);
+        }
+        s.frozen = true;
+        s.start_clear();
+        // The sweep has passed, but some flakes are still on screen when the wait for them runs out.
+        s.clearing = false;
+        s.clear_hold_time = 9.99;
+        assert!(!s.flakes.is_empty());
+        for _ in 0..40 {
+            s.update(0.05, &[]);
+        }
+        assert!(!s.is_clearing());
+        // None is left on screen; the new snowfall waits above it for the pause to end.
+        let left = s.flakes.iter().filter(|f| f.y >= 0.0).count();
+        assert_eq!(left, 0, "{left} flakes left frozen on screen");
     }
 
     #[test]
