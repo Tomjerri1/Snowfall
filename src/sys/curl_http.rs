@@ -14,7 +14,7 @@ const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 /// GETs an API response over HTTPS, following redirects only to HTTPS and refusing anything over 1 MB.
 pub fn http_get(host: &str, path: &str) -> Result<String, String> {
     let url = format!("https://{}{}", host, path);
-    let mut command = Command::new("curl");
+    let mut command = Command::new(super::system_tool("curl"));
     command
         .args([
             "--silent",
@@ -44,7 +44,7 @@ pub fn http_get(host: &str, path: &str) -> Result<String, String> {
 /// Downloads a file (a release asset) whole over HTTPS, following redirects only to HTTPS and refusing anything
 /// over 64 MB.
 pub fn http_download(url: &str) -> Result<Vec<u8>, String> {
-    let mut command = Command::new("curl");
+    let mut command = Command::new(super::system_tool("curl"));
     command
         .args([
             "--silent",

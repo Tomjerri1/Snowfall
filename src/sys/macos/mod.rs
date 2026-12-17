@@ -75,7 +75,7 @@ impl MacBackend {
 fn system_corner_radius() -> f32 {
     static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *RADIUS.get_or_init(|| {
-        let release = std::process::Command::new("uname")
+        let release = std::process::Command::new(crate::sys::system_tool("uname"))
             .arg("-r")
             .output()
             .ok()
