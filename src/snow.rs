@@ -2780,23 +2780,6 @@ mod tests {
         }
     }
 
-    /// The Windows overlay starts 1x1 when there is no display yet, and grows once one appears.
-    #[test]
-    fn a_one_pixel_start_grows_to_the_screen() {
-        let mut s = Snow::new(1.0, 1.0, 400);
-        let tiny = [seg(None, 0.0, 1.0, 1.0)];
-        for _ in 0..60 {
-            s.update(1.0 / 60.0, &tiny);
-        }
-        s.resize(1920.0, 1080.0, (0.0, 0.0));
-        let ground = [seg(None, 0.0, 1920.0, 1080.0)];
-        for _ in 0..600 {
-            s.update(1.0 / 60.0, &ground);
-        }
-        assert!(s.flakes.iter().any(|f| f.x > 100.0));
-        assert!(s.flakes.iter().all(|f| f.x.is_finite() && f.y.is_finite()));
-    }
-
     #[test]
     fn resizing_keeps_flakes_in_place_on_screen() {
         let mut s = Snow::new(800.0, 600.0, 10);
@@ -2828,6 +2811,23 @@ mod tests {
         );
         assert_eq!(data.visible_intervals, vec![(2020.0, 2420.0)]);
         assert_eq!(s.clear_front, front + 1920.0);
+    }
+
+    /// The Windows overlay starts 1x1 when there is no display yet, and grows once one appears.
+    #[test]
+    fn a_one_pixel_start_grows_to_the_screen() {
+        let mut s = Snow::new(1.0, 1.0, 400);
+        let tiny = [seg(None, 0.0, 1.0, 1.0)];
+        for _ in 0..60 {
+            s.update(1.0 / 60.0, &tiny);
+        }
+        s.resize(1920.0, 1080.0, (0.0, 0.0));
+        let ground = [seg(None, 0.0, 1920.0, 1080.0)];
+        for _ in 0..600 {
+            s.update(1.0 / 60.0, &ground);
+        }
+        assert!(s.flakes.iter().any(|f| f.x > 100.0));
+        assert!(s.flakes.iter().all(|f| f.x.is_finite() && f.y.is_finite()));
     }
 
     #[test]
