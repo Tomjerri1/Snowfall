@@ -144,10 +144,7 @@ mod files {
         let home = || std::env::var_os("HOME").map(PathBuf::from);
         // Run from an AppImage, the executable is inside its temporary mount; the AppImage file itself is what
         // starts it again.
-        let exe = std::env::var_os("APPIMAGE")
-            .map(PathBuf::from)
-            .filter(|path| path.is_file())
-            .or_else(|| std::env::current_exe().ok());
+        let exe = crate::sys::running_appimage().or_else(|| std::env::current_exe().ok());
         // After an update replaced the binary, Linux reports the running one as `<path> (deleted)`: the new binary
         // is at `<path>`.
         let exe = exe
@@ -215,10 +212,7 @@ mod files {
     /// alone an entry that is off, and every other way of running (a cargo build must not take the entry over).
     #[cfg(not(target_os = "macos"))]
     pub fn follow_appimage() {
-        let Some(image) = std::env::var_os("APPIMAGE")
-            .map(PathBuf::from)
-            .filter(|path| path.is_file())
-        else {
+        let Some(image) = crate::sys::running_appimage() else {
             return;
         };
         let (Some((path, _)), Some(image)) = (entry(), image.to_str()) else {
