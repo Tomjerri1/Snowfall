@@ -34,7 +34,6 @@ static MOVING_HWND: AtomicIsize = AtomicIsize::new(0);
 pub static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static MINIMIZED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static IGNORED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-static mut HOOKS: [HWINEVENTHOOK; 10] = [HWINEVENTHOOK(std::ptr::null_mut()); 10];
 
 pub fn get_overlay_hwnd() -> HWND {
     HWND(OVERLAY_HWND.load(Ordering::Acquire) as *mut c_void)
@@ -100,11 +99,10 @@ pub fn init() {
             EVENT_SYSTEM_MOVESIZEEND,
         ];
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-        for (i, &event) in events.iter().enumerate() {
-            let hook = SetWinEventHook(event, event, None, Some(winevent_callback), 0, 0, flags);
-            if !hook.is_invalid() {
-                HOOKS[i] = hook;
-            }
+        // The hooks stay for the life of the process, and the system removes them when it ends, so their handles are
+        // not kept.
+        for &event in &events {
+            let _ = SetWinEventHook(event, event, None, Some(winevent_callback), 0, 0, flags);
         }
     }
 }

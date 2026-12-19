@@ -1,6 +1,7 @@
 //! Layered, click-through overlay window and presentation through `UpdateLayeredWindow`.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
@@ -37,23 +38,20 @@ pub struct Overlay {
 unsafe impl Send for Overlay {}
 unsafe impl Sync for Overlay {}
 
-static mut QUIT_REQUESTED: bool = false;
+/// Set by the overlay's window procedure (the quit hotkey, the window closed) and read by `pump_messages`.
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY => {
             if wparam.0 == 1 {
-                unsafe {
-                    QUIT_REQUESTED = true;
-                }
+                QUIT_REQUESTED.store(true, Ordering::Relaxed);
             }
             LRESULT(0)
         }
         WM_DESTROY | WM_CLOSE => {
-            unsafe {
-                QUIT_REQUESTED = true;
-                PostQuitMessage(0);
-            }
+            QUIT_REQUESTED.store(true, Ordering::Relaxed);
+            unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -270,19 +268,19 @@ impl Overlay {
 
     pub fn pump_messages(&mut self) -> bool {
         unsafe {
-            if QUIT_REQUESTED {
+            if QUIT_REQUESTED.load(Ordering::Relaxed) {
                 return false;
             }
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).into() {
                 if msg.message == WM_QUIT {
-                    QUIT_REQUESTED = true;
+                    QUIT_REQUESTED.store(true, Ordering::Relaxed);
                     return false;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            !QUIT_REQUESTED
+            !QUIT_REQUESTED.load(Ordering::Relaxed)
         }
     }
 }
