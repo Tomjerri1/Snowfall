@@ -144,8 +144,12 @@ pub fn save(state: &AppState) {
         file.write_all(text.as_bytes())?;
         file.sync_all()
     });
-    if written.is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    if written.is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        // Make the rename itself durable too, where a folder can be synced (Unix; Windows cannot open one this way).
+        #[cfg(unix)]
+        if let Some(Ok(folder)) = path.parent().map(std::fs::File::open) {
+            let _ = folder.sync_all();
+        }
     }
 }
 
