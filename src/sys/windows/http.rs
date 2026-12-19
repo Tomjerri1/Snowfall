@@ -1,6 +1,8 @@
 //! Minimal blocking HTTPS GET on top of WinHTTP. Redirects are followed (HTTPS to HTTPS only), as GitHub's
 //! release downloads need.
 
+use std::time::{Duration, Instant};
+
 use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
@@ -10,18 +12,42 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_QUERY_STATUS_CODE,
 };
 
+/// The most an API response may hold: the latest-release JSON is tens of KB. The same as on Linux and macOS.
+const MAX_RESPONSE: usize = 1 << 20;
+/// The most a download may hold: release installers are a few MB, so anything far larger is refused before it
+/// fills memory.
+const MAX_DOWNLOAD: usize = 64 << 20;
+
+/// GETs an API response, refusing anything over 1 MB or taking over 10 s.
 pub fn http_get(host: &str, path: &str) -> Result<String, String> {
-    let body = unsafe { get(host, path, "application/vnd.github+json", 5000) }?;
+    let limits = Limits {
+        receive_ms: 5000,
+        max_bytes: MAX_RESPONSE,
+        total: Duration::from_secs(10),
+    };
+    let body = unsafe { get(host, path, "application/vnd.github+json", limits) }?;
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-/// The most a download may hold: release installers are a few MB, so anything far larger is refused before it
-/// fills memory.
-const MAX_BODY: usize = 64 << 20;
-
-/// Downloads a file (a release asset) whole.
+/// Downloads a file (a release asset) whole, refusing anything over 64 MB or taking over 5 minutes.
 pub fn http_download(host: &str, path: &str) -> Result<Vec<u8>, String> {
-    unsafe { get(host, path, "application/octet-stream", 30000) }
+    let limits = Limits {
+        receive_ms: 30000,
+        max_bytes: MAX_DOWNLOAD,
+        total: Duration::from_secs(300),
+    };
+    unsafe { get(host, path, "application/octet-stream", limits) }
+}
+
+/// How far a request may go.
+struct Limits {
+    /// Bounds each wait for data, not the whole transfer.
+    receive_ms: i32,
+    /// The most the body may hold.
+    max_bytes: usize,
+    /// Bounds the whole body's transfer, which WinHTTP's own timeouts do not: a server that sends a byte now and
+    /// then would otherwise keep a download going for hours.
+    total: Duration,
 }
 
 /// A WinHTTP session with Snowfall's timeouts. They are set before any connection or request handle exists: a handle
@@ -40,11 +66,11 @@ unsafe fn open_session(receive_ms: i32) -> *mut std::ffi::c_void {
     h_session
 }
 
-/// `receive_ms` bounds each wait for data, not the whole transfer.
-unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<Vec<u8>, String> {
+unsafe fn get(host: &str, path: &str, accept: &str, limits: Limits) -> Result<Vec<u8>, String> {
     let host_w = encode_wide(host);
     let path_w = encode_wide(path);
-    let h_session = open_session(receive_ms);
+    let deadline = Instant::now() + limits.total;
+    let h_session = open_session(limits.receive_ms);
     if h_session.is_null() {
         return Err("WinHttpOpen failed".to_string());
     }
@@ -104,28 +130,21 @@ unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<V
             return Err(format!("HTTP status: {}", status_code));
         }
 
-        let mut body_bytes = Vec::new();
-        let mut buffer = [0u8; 65536];
-        loop {
-            let mut bytes_read = 0u32;
-            WinHttpReadData(
-                h_request,
-                buffer.as_mut_ptr() as *mut std::ffi::c_void,
-                buffer.len() as u32,
-                &mut bytes_read,
-            )
-            .map_err(|e| format!("WinHttpReadData failed: {}", e))?;
-
-            if bytes_read == 0 {
-                break;
-            }
-            body_bytes.extend_from_slice(&buffer[..bytes_read as usize]);
-            if body_bytes.len() > MAX_BODY {
-                return Err("response too large".to_string());
-            }
-        }
-
-        Ok(body_bytes)
+        read_body(
+            |buffer| {
+                let mut bytes_read = 0u32;
+                WinHttpReadData(
+                    h_request,
+                    buffer.as_mut_ptr() as *mut std::ffi::c_void,
+                    buffer.len() as u32,
+                    &mut bytes_read,
+                )
+                .map_err(|e| format!("WinHttpReadData failed: {}", e))?;
+                Ok(bytes_read as usize)
+            },
+            limits.max_bytes,
+            deadline,
+        )
     })();
 
     if !h_request.is_null() {
@@ -139,6 +158,30 @@ unsafe fn get(host: &str, path: &str, accept: &str, receive_ms: i32) -> Result<V
     }
 
     body_res
+}
+
+/// Reads a body with `read` (which fills the buffer it is given and returns how much, 0 at the end) until the end,
+/// refusing more than `max_bytes` or going on past `deadline`.
+fn read_body(
+    mut read: impl FnMut(&mut [u8]) -> Result<usize, String>,
+    max_bytes: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let n = read(&mut buffer)?;
+        if n == 0 {
+            return Ok(body);
+        }
+        body.extend_from_slice(&buffer[..n]);
+        if body.len() > max_bytes {
+            return Err("response too large".to_string());
+        }
+        if Instant::now() > deadline {
+            return Err("download took too long".to_string());
+        }
+    }
 }
 
 fn encode_wide(s: &str) -> Vec<u16> {
@@ -163,6 +206,36 @@ mod tests {
         )
         .unwrap();
         value
+    }
+
+    #[test]
+    fn a_body_is_cut_off_at_its_size_limit_and_its_deadline() {
+        let later = Instant::now() + Duration::from_secs(60);
+        // In pieces up to the end.
+        let mut pieces = vec![b"lo".to_vec(), b"hel".to_vec()];
+        let reader = |buf: &mut [u8]| {
+            Ok(pieces.pop().map_or(0, |p| {
+                buf[..p.len()].copy_from_slice(&p);
+                p.len()
+            }))
+        };
+        assert_eq!(read_body(reader, 5, later).unwrap(), b"hello");
+        // Endless data stops at the size limit.
+        let endless = |buf: &mut [u8]| Ok(buf.len());
+        assert!(read_body(endless, 1 << 20, later).is_err());
+        // A slow trickle stops at the deadline, however small it stays.
+        let trickle = |buf: &mut [u8]| {
+            std::thread::sleep(Duration::from_millis(20));
+            buf[0] = b'x';
+            Ok(1)
+        };
+        let soon = Instant::now() + Duration::from_millis(100);
+        assert_eq!(
+            read_body(trickle, 1 << 20, soon).unwrap_err(),
+            "download took too long"
+        );
+        // A failed read is passed on.
+        assert!(read_body(|_: &mut [u8]| Err("broken".to_string()), 5, later).is_err());
     }
 
     /// Opening a request sends nothing, so this needs no network.
