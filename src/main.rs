@@ -83,6 +83,10 @@ fn main() {
     } else {
         Duration::ZERO
     };
+    // Meant for this start only: programs Snowfall starts later (curl, tar, the browser, a system installer) must
+    // not inherit it, nor a Snowfall one of them starts, which would then wait for the lock instead of quitting.
+    // Still the only thread, so changing the environment is safe.
+    std::env::remove_var(update::RELAUNCHED_ENV);
     let _instance = if dump_mode {
         None
     } else {

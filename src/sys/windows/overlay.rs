@@ -80,6 +80,9 @@ impl Overlay {
             let _ = RegisterClassW(&wnd_class);
 
             let (origin_x, origin_y, width, height) = virtual_screen();
+            // A session can start with no display yet (autostart in a disconnected remote session): start 1x1, and
+            // `update_bounds` takes the real size once there is one.
+            let (width, height) = start_size(width, height);
 
             let ex_style = WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
@@ -113,8 +116,16 @@ impl Overlay {
             let hdc = GetDC(hwnd);
             let hmem_dc = CreateCompatibleDC(hdc);
 
-            let (hbmp, bits_ptr) =
-                create_dib(hmem_dc, width, height).expect("Failed to create DIB section");
+            // Too large for the memory there is right now: start 1x1 too, and `update_bounds` tries the full size
+            // again at its next check.
+            let (hbmp, bits_ptr, width, height) = match create_dib(hmem_dc, width, height) {
+                Some((hbmp, bits)) => (hbmp, bits, width, height),
+                None => {
+                    let (hbmp, bits) =
+                        create_dib(hmem_dc, 1, 1).expect("Failed to create DIB section");
+                    (hbmp, bits, 1, 1)
+                }
+            };
 
             let old_bmp = SelectObject(hmem_dc, HGDIOBJ(hbmp.0));
 
@@ -275,6 +286,11 @@ impl Overlay {
 }
 
 /// The virtual screen (all displays) as (left, top, width, height).
+/// The overlay's size to start with for a virtual screen of `width` x `height`: at least one pixel each way.
+fn start_size(width: i32, height: i32) -> (i32, i32) {
+    (width.max(1), height.max(1))
+}
+
 unsafe fn virtual_screen() -> (i32, i32, i32, i32) {
     (
         GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -333,5 +349,17 @@ impl Drop for Overlay {
                 HINSTANCE(std::ptr::null_mut()),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_with_at_least_one_pixel() {
+        assert_eq!(start_size(0, 0), (1, 1));
+        assert_eq!(start_size(-5, 1080), (1, 1080));
+        assert_eq!(start_size(3840, 2160), (3840, 2160));
     }
 }
