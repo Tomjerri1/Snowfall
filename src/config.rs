@@ -137,7 +137,14 @@ pub fn save(state: &AppState) {
     }
     let text = format_settings(state);
     let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, text).is_ok() {
+    // On disk before the rename: otherwise a power cut can keep the rename but not the data, and leave an empty
+    // settings file.
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        use std::io::Write;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    if written.is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
 }
