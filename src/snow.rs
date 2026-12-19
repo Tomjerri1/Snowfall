@@ -298,6 +298,11 @@ fn relax_range_around(
 }
 
 /// `rect` moved by `shift` (x, y).
+/// The wind (px/s, positive to the right) at simulated time `t` seconds.
+fn global_wind(t: f64) -> f32 {
+    ((t * 0.6).sin() * 20.0 + (t * 0.25).sin() * 35.0) as f32
+}
+
 pub fn shift_rect(rect: tiny_skia::Rect, shift: (f32, f32)) -> tiny_skia::Rect {
     tiny_skia::Rect::from_ltrb(
         rect.left() + shift.0,
@@ -544,7 +549,9 @@ pub struct Snow {
     pub piles: HashMap<Option<isize>, Pile>,
     pub target_flake_count: usize,
     pub owner_data: HashMap<Option<isize>, OwnerData>,
-    pub wind_time: f32,
+    /// Seconds of simulated time, for the wind. An `f64`: an `f32` this large rounds a frame's `dt` away after
+    /// about a day and a half at 144 Hz, and the wind would stop changing.
+    pub wind_time: f64,
     pub sprites: Vec<Sprite>,
     pub scratch_current_owners: HashSet<Option<isize>>,
     pub scratch_spawn_actions: Vec<(f32, f32, f32, f32, isize)>,
@@ -1700,12 +1707,11 @@ impl Snow {
         // A flake removed in this update still has to be drawn away, so the update that empties the sky is not still.
         let had_flakes = !self.flakes.is_empty();
         let mut rng = rand::thread_rng();
-        self.wind_time += dt;
+        self.wind_time += f64::from(dt);
         let height_limit = self.height_limit;
         let strength = self.strength;
 
-        let global_wind =
-            (self.wind_time * 0.6).sin() * 20.0 + (self.wind_time * 0.25).sin() * 35.0;
+        let global_wind = global_wind(self.wind_time);
         if self.clearing || self.clear_hold {
             self.clear_gust = 1.0;
         } else if self.clear_gust > 0.0 {
@@ -1925,7 +1931,8 @@ impl Snow {
         let hold = self.clear_hold;
 
         let clear_gust = self.clear_gust;
-        let wind_time = self.wind_time;
+        // The sweep's wave as a phase in one turn, so it stays exact in `f32` however long Snowfall runs.
+        let clear_phase = (self.wind_time * 6.0).rem_euclid(std::f64::consts::TAU) as f32;
         let clearing_now = self.clearing;
         let front_now = self.clear_front;
         let dir_now = self.clear_dir;
@@ -1972,7 +1979,7 @@ impl Snow {
                 let ang = flake.sway_phase * CLEAR_SWIRL_RATE * dir;
                 swirl_x = ang.cos() * CLEAR_SWIRL_SPEED * clear_gust;
                 swirl_y = (ang.sin() * CLEAR_SWIRL_SPEED
-                    + (flake.x * 0.008 - wind_time * 6.0 * dir_now).sin() * 300.0)
+                    + (flake.x * 0.008 - clear_phase * dir_now).sin() * 300.0)
                     * clear_gust;
             }
             let prev_x = flake.x;
@@ -2778,6 +2785,22 @@ mod tests {
             let v = 0.8 + i as f32 * 0.1;
             assert!(Snow::get_bucket_idx(v) <= 7);
         }
+    }
+
+    #[test]
+    fn the_wind_keeps_changing_after_days_of_running() {
+        let mut s = Snow::new(1920.0, 1080.0, 0);
+        let segs = [seg(None, 0.0, 1920.0, 1080.0)];
+        // Past the point (2^17 s) where an `f32` clock drops a 144 Hz frame's `dt`.
+        let start = 50.0 * 3600.0;
+        s.wind_time = start;
+        let frames = 1440;
+        for _ in 0..frames {
+            s.update(1.0 / 144.0, &segs);
+        }
+        let expected = start + f64::from(frames) * f64::from(1.0f32 / 144.0);
+        assert!((s.wind_time - expected).abs() < 1e-6);
+        assert!(global_wind(s.wind_time) != global_wind(start));
     }
 
     #[test]
@@ -4040,7 +4063,7 @@ mod tests {
         let mut checked = 0;
         for _ in 0..1800 {
             s.update(1.0 / 60.0, &segs);
-            let wind = (s.wind_time * 0.6).sin() * 20.0 + (s.wind_time * 0.25).sin() * 35.0;
+            let wind = global_wind(s.wind_time);
             // While the wind blows hard to either side, snow blown against a drift's end must not stack up there.
             if wind.abs() > 30.0 {
                 checked += 1;
@@ -4110,7 +4133,7 @@ mod tests {
     #[test]
     fn a_steady_side_wind_builds_no_wall_on_an_odd_width_window() {
         // An odd width leaves the last column a pixel past the right edge.
-        for t in [18.8f32, 6.2] {
+        for t in [18.8f64, 6.2] {
             let mut s = Snow::new(1920.0, 1080.0, 2000);
             s.height_limit = false;
             s.strength = 2.0;
