@@ -46,7 +46,10 @@ struct Limits {
     /// The most the body may hold.
     max_bytes: usize,
     /// Bounds the whole body's transfer, which WinHTTP's own timeouts do not: a server that sends a byte now and
-    /// then would otherwise keep a download going for hours.
+    /// then would otherwise keep a download going for hours. Checked between reads, so a transfer ends at most one
+    /// `receive_ms` past it (connecting, sending and the headers have their own 5 s timeouts). A body that has
+    /// arrived whole is kept even if the end of it is reported late: the limit is there to stop a stalled
+    /// transfer, not to throw away a finished one.
     total: Duration,
 }
 
