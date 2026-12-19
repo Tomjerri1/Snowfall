@@ -2,6 +2,9 @@
 name = "snowfall"
 version = "0.1.6"
 edition = "2021"
+# The oldest Rust that builds every platform: `File::try_lock` (instance lock) needs 1.89, and `tray-icon`/`muda`
+# (macOS status bar item) need 1.90.
+rust-version = "1.90"
 
 [dependencies]
 tiny-skia = "0.11"
