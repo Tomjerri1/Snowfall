@@ -83,11 +83,10 @@ fn detect() -> Result<Install, String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // An AppImage runs from a temporary mount and names its own file in `APPIMAGE`.
-        if let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
-            if appimage.is_file() {
-                return Ok(Install::AppImage(appimage));
-            }
+        // An AppImage runs from a temporary mount and names its own file; one inherited from another AppImage's
+        // program does not count.
+        if let Some(appimage) = super::running_appimage() {
+            return Ok(Install::AppImage(appimage));
         }
         if exe == Path::new("/usr/bin/snowfall")
             && Path::new("/var/lib/dpkg/info/snowfall.list").exists()
